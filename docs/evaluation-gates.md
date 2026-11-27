@@ -18,6 +18,7 @@ Never connect an AI memory backend to live clients on faith. Validate the stack 
 | **G7 Version Pinning** | Pin exact `basic-memory==1.0.0` (`auto_update=false`) and document in vault `README.md`. | Mandatory before production. |
 | **G8 Local Embedding Digest** | Verify Ollama `bge-m3` returns 1024-dim vectors and record exact model manifest digest + GGUF SHA-256. | Pin model tag & storage path (`OLLAMA_MODELS`). |
 | **G9 Degrade & Self-Heal** | Stop Ollama -> verify `hybrid` error is caught by `mode="text"` fallback (`_index.md` as Tier 2) -> restart Ollama **without restarting `basic-memory`** -> verify `hybrid` auto-heals. | If `basic-memory` fails to self-heal, add health-check restart coupling to scheduler. |
+| **G10 L1 Shadow Graduation** | Run `scripts/memory-merge.py --mode shadow` alongside weekly manual `review-pending` decisions (`pending/_done/*.md`), then evaluate with `memory-merge.py --report`. | Keep `enabled_apply: false` until **eligible & reviewed samples `>= 10`** AND **manual approval agreement `>= 90%`** AND explicit user authorization. |
 
 ---
 

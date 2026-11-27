@@ -70,8 +70,11 @@ flowchart LR
   - 支持按端条件渲染（`<!-- target: ... -->`）与 `<= 2 KB` 的 `core-lite` 精简块提取；
   - 保护 Antigravity 首 3 行 `trigger: always_on`、首次注入自动生成带时间戳 `.bak`、写入前校验 SHA-256 防本地篡改覆盖（漂移即输出逐行 diff 并中止）、强制 UTF-8 无 BOM + LF、硬拦截严禁修改 `USER.md` / `MEMORY.md`。
 - **默认纯只读巡检脚本**（[`scripts/audit-freshness.py`](scripts/audit-freshness.py)）：
-  - 自动发现 `domains/` 下所有域，校验 Frontmatter 契约、`permalink` 前缀编码（`<domain>-*` vs `episode-YYYYMMDD-*`）、`L0/L1/L2` TTL 超期、相对 Markdown 链接断链、UTF-8/LF 编码、`domains/` 未授权未提交改动及 `pending/` 14 天告警 / 30 天归置。
-  - 显式传 `--write-digest` 生成每周人工审批清单 `pending/_digest.md`。
+  - 自动发现 `domains/` 下所有域，校验 Frontmatter 契约、`permalink` 前缀编码（`<domain>-*` vs `episode-YYYYMMDD-*`）、单卡正文 `<= 3072 B` 体积预算、`L0/L1/L2` TTL 超期与 `[UPCOMING]`/`--review-batch` 错峰复查、`core-verified-at` 核心层新鲜度、相对链接断链、UTF-8/LF 编码、`domains/` 未授权未提交改动，以及 `pending/` YAML 子集契约与 14 天告警 / 30 天归置。
+  - 诚实区分跳过项（`[SKIPPED]` / `[PARTIAL]`，`--strict` 退出码 `3`），避免 Git 等检查被跳过时误报 `[OK]`。
+  - 显式传 `--write-digest` 生成含逐条 diff、影子判定与滚动复查批次的 `pending/_digest.md`。
+- **确定性 L1 影子评估与自动合并引擎**（[`scripts/memory-merge.py`](scripts/memory-merge.py)）：
+  - 不调用任何 LLM；默认 `shadow` 只读模式按白名单策略（`scripts/merge-policy.example.json`）评估 `pending/` 条目，支持 `--report` 统计影子一致率（G10 门禁：样本 `>= 10` 且一致率 `>= 90%`），并为可选开启的 P3 自动合并内置单文件提交、合后体检回滚与 7 天回滚熔断机制。
 - **Windows 11 无黑框保活与一键验收套件**（[`scripts/windows/`](scripts/windows/)）：
   - 基于 `pythonw.exe` 启动（自带 `sys.stdin=os.devnull` 补丁修复 GUI 子系统下 `isatty()` 崩溃）、强制 `HF_HUB_OFFLINE=1` 与 `NO_PROXY=127.0.0.1,localhost`，由任务计划程序在当前用户登录时拉起并支持失败 1 分钟自动重启；附带纯只读重启后 G1/G8 与安全面一键验收脚本（`verify-reboot-g1-g8.ps1`）。
 - **G0–G9 门禁评测与失败退路矩阵**（[`docs/evaluation-gates.md`](docs/evaluation-gates.md)）：
@@ -144,12 +147,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-static-core.ps1
 local-agent-memory/
 ├── .github/workflows/ci.yml          # Ubuntu / macOS / Windows 编码、防泄漏与契约回归 CI
 ├── docs/
-│   ├── architecture.md               # 四层模型、Frontmatter 契约、TTL、B2 pending/、物理隔离
-│   ├── evaluation-gates.md           # G0-G9 门禁矩阵、失败退路与红队评测法
-│   └── client-setup.md               # Antigravity / Codex / Hermes 接入与保活指南
+│   ├── architecture.md               # 四层模型、Frontmatter 契约、TTL、B2 pending/、L1 分阶段治理
+│   ├── pending-schema.md             # pending/ YAML 子集契约与 _done/ 归档规范
+│   ├── evaluation-gates.md           # G0-G10 门禁矩阵、失败退路与红队评测法
+│   └── client-setup.md               # Antigravity / Codex / Hermes 接入、Hook 与保活指南
 ├── scripts/
 │   ├── apply-zh-fts-patch.py         # basic-memory==1.0.0 三合一幂等补丁
-│   ├── audit-freshness.py            # 只读巡检与 pending/_digest.md 生成脚本
+│   ├── audit-freshness.py            # 只读巡检、体积/错峰检查与 pending/_digest.md 生成脚本
+│   ├── pending_lib.py                # 标准库 pending/ 与 _done/ YAML 子集解析器
+│   ├── memory-merge.py               # 确定性 L1 影子评估与自动合并脚本
+│   ├── merge-policy.example.json     # 白名单策略模板（默认 enabled_apply: false）
 │   ├── check-repo-hygiene.py         # UTF-8 无 BOM / LF 与路径密钥防泄漏门禁脚本
 │   ├── sync-static-core.py           # 跨平台托管区块分发与防漂移同步脚本（Python 标准库）
 │   ├── sync-static-core.ps1          # Windows PowerShell 托管区块分发同步脚本
@@ -158,8 +165,9 @@ local-agent-memory/
 │   └── windows/
 │       ├── run_mcp_server.py         # pythonw.exe 无黑框启动器
 │       ├── register-task-scheduler.ps1
+│       ├── register-merge-task.ps1   # 每日影子评估计划任务注册脚本（默认 dry-run）
 │       └── verify-reboot-g1-g8.ps1   # 纯只读重启后 G1/G8 与安全面一键验收脚本
-├── templates/                        # 多端配置片段 + posix/ systemd 与 launchd 保活模板
+├── templates/                        # 多端配置片段、posix/ 保活单元、skills/、antigravity-hooks/、git-hooks/
 ├── tests/
 │   └── test_repo_contracts.py        # 端到端巡检、双实现哈希一致性与补丁生命周期测试
 └── examples/

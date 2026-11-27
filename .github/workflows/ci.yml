@@ -30,7 +30,7 @@ jobs:
         run: python scripts/check-repo-hygiene.py
 
       - name: Run strict freshness & link audit on demo-vault
-        run: python scripts/audit-freshness.py --root examples/demo-vault --strict
+        run: python scripts/audit-freshness.py --root examples/demo-vault --today 2026-11-27 --strict
 
       - name: Run cross-platform contract & sync parity tests
         run: python -m unittest discover -s tests -v
