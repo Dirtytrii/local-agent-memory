@@ -16,7 +16,8 @@ param(
     [switch]$Apply,
     [switch]$Force,
     [string]$CorePath = '',
-    [string]$ManifestPath = ''
+    [string]$ManifestPath = '',
+    [switch]$QuietUnchanged
 )
 
 Set-StrictMode -Version Latest
@@ -71,6 +72,7 @@ function Render-CoreContent {
     )
 
     $text = Normalize-Lf $RawCore
+    $text = [regex]::Replace($text, '<!-- core-verified-at:[^>]*?-->\n?', '')
 
     if ($Mode -eq 'lite') {
         $liteMatch = [regex]::Match(
@@ -236,7 +238,9 @@ foreach ($t in $Selected) {
             Write-Host "  -> -Force specified; proceeding to overwrite drifted managed block." -ForegroundColor Yellow
         }
         elseif ($actualHash -eq $newHashShort -and $m.Groups[2].Value -eq $tRender) {
-            Write-Host "[UNCHANGED] ${tName} (${tPath}) | target=${tRender} mode=${tMode} bytes=${renderedBytes} sha256=${newHashShort}"
+            if (-not $QuietUnchanged) {
+                Write-Host "[UNCHANGED] ${tName} (${tPath}) | target=${tRender} mode=${tMode} bytes=${renderedBytes} sha256=${newHashShort}"
+            }
             continue
         }
 
