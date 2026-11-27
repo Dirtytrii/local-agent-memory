@@ -1,0 +1,50 @@
+#!/usr/bin/env sh
+# Example Git post-commit hook for local-agent-memory.
+# Automatically syncs static core managed blocks to all configured clients whenever
+# core/core-profile.md is modified in HEAD.
+#
+# Copy to <vault-git-root>/.git/hooks/post-commit, adjust VAULT_REL_CORE and SYNC_CMD,
+# and ensure executable bit is set (`chmod +x .git/hooks/post-commit`).
+#
+# Safety:
+# - Runs dry-run first; only invokes --apply when exit code is 0 and [UPDATE] is present.
+# - NEVER passes --force. On [DRIFT] (exit code 2), logs and alerts for manual resolution.
+# - Always exits 0 so git commit is never disrupted.
+
+VAULT_REL_CORE="core/core-profile.md"
+SYNC_CMD="python scripts/sync-static-core.py --core-path ${VAULT_REL_CORE} --manifest-path scripts/sync-targets.local.json --quiet-unchanged"
+LOG_DIR="${LOCALAPPDATA:-${HOME}/.local/state}/agent-memory"
+LOG_FILE="${LOG_DIR}/sync.log"
+
+changed=$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)
+if ! printf '%s\n' "$changed" | grep -Fxq "$VAULT_REL_CORE"; then
+  exit 0
+fi
+
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "now")
+
+out=$($SYNC_CMD 2>&1)
+rc=$?
+
+if [ "$rc" -eq 0 ]; then
+  if printf '%s\n' "$out" | grep -q '\[UPDATE\]\|\[INJECT'; then
+    apply_out=$($SYNC_CMD --apply 2>&1)
+    apply_rc=$?
+    printf '[%s] auto-sync apply rc=%s\n%s\n' "$ts" "$apply_rc" "$apply_out" >> "$LOG_FILE"
+    if [ "$apply_rc" -eq 0 ]; then
+      printf '[agent-memory] Static core synced to configured clients.\n'
+    else
+      printf '[agent-memory][WARN] Static core apply failed (rc=%s); see %s\n' "$apply_rc" "$LOG_FILE" >&2
+    fi
+  fi
+elif [ "$rc" -eq 2 ]; then
+  printf '[%s] DRIFT detected (rc=2); NOT using --force:\n%s\n' "$ts" "$out" >> "$LOG_FILE"
+  printf '\n[agent-memory][DRIFT] Managed block drift detected! Auto-sync aborted (never uses --force).\n' >&2
+  printf 'Run dry-run manually to inspect diff, or see: %s\n\n' "$LOG_FILE" >&2
+else
+  printf '[%s] sync dry-run error (rc=%s):\n%s\n' "$ts" "$rc" "$out" >> "$LOG_FILE"
+  printf '[agent-memory][ERROR] Static core dry-run failed (rc=%s); see %s\n' "$rc" "$LOG_FILE" >&2
+fi
+
+exit 0
