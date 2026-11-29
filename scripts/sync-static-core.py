@@ -36,6 +36,7 @@ BLOCK_RE = re.compile(
 )
 LITE_RE = re.compile(r"<!-- core-lite:begin -->\n(.*?)<!-- core-lite:end -->", re.DOTALL)
 LITE_MARKER_RE = re.compile(r"<!-- core-lite:(?:begin|end) -->\n?")
+VERIFIED_AT_RE = re.compile(r"<!-- core-verified-at:[^>]*?-->\n?")
 TARGET_BLOCK_RE = re.compile(r"<!-- target: ([^>]*?) -->\n(.*?)<!-- /target -->\n?", re.DOTALL)
 FRONTMATTER_RE = re.compile(r"^---\n[\s\S]*?\n---")
 WIN_ENV_RE = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%")
@@ -110,7 +111,7 @@ def render_core_content(raw_core: str, render_target: str, mode: str) -> str:
     if mode not in ("full", "lite"):
         raise ValueError(f"Unsupported mode {mode!r}; expected 'full' or 'lite'.")
 
-    text = normalize_lf(raw_core)
+    text = VERIFIED_AT_RE.sub("", normalize_lf(raw_core))
     if mode == "lite":
         m = LITE_RE.search(text)
         if not m:
@@ -204,6 +205,11 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="Overwrite drifted managed blocks")
     parser.add_argument("--core-path", default="", help="Path to source core/core-profile.md")
     parser.add_argument("--manifest-path", default="", help="Path to target manifest JSON")
+    parser.add_argument(
+        "--quiet-unchanged",
+        action="store_true",
+        help="Suppress [UNCHANGED] target lines (useful in git hooks)",
+    )
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
@@ -303,10 +309,11 @@ def main() -> int:
                     continue
                 print("  -> --force specified; proceeding to overwrite drifted managed block.")
             elif actual_hash == new_hash_short and recorded_target == t_render:
-                print(
-                    f"[UNCHANGED] {t_name} ({t_path}) | "
-                    f"target={t_render} mode={t_mode} bytes={rendered_bytes} sha256={new_hash_short}"
-                )
+                if not args.quiet_unchanged:
+                    print(
+                        f"[UNCHANGED] {t_name} ({t_path}) | "
+                        f"target={t_render} mode={t_mode} bytes={rendered_bytes} sha256={new_hash_short}"
+                    )
                 continue
 
             final_text = existing_text[: m.start()] + managed_block + existing_text[m.end() :]

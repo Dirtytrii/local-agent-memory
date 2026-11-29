@@ -109,3 +109,23 @@ Verify with `codex mcp list`. Sync `~/.codex/AGENTS.md` with strategy `preserve_
 1. **MCP-enabled profiles** (e.g., general assistant, coding, research): append `templates/hermes-config.example.yaml` to that profile's `config.yaml` and sync `core-lite` (`<= 2 KB`, `renderTarget: "agent-mcp"`) into `SOUL.md`. Never modify `USER.md` or `MEMORY.md`.
 2. **Non-MCP profiles** (e.g., high-noise public social/media profiles or local small-context models): do **not** add `mcp_servers`; sync `core-lite` with `renderTarget: "agent-nomcp"` so the profile reads only its allowed domain `_index.md` directly.
 3. Roll out one profile at a time, running G4 red-team checks in each profile before onboarding the next.
+
+---
+
+## 4. Automation Hooks & Shadow Auto-Merge
+
+### 4.1 Post-Commit Static Core Auto-Sync
+Copy `templates/git-hooks/post-commit.example` to `<vault-git-root>/.git/hooks/post-commit`, adjust `VAULT_REL_CORE` and `SYNC_CMD`, and make it executable. Whenever `core/core-profile.md` changes in `HEAD`, the hook runs `sync-static-core.py --quiet-unchanged` in dry-run mode first, applies only on clean `[UPDATE]`, and never passes `--force` (on `[DRIFT]` exit code `2`, it logs and alerts without blocking `git commit`).
+
+### 4.2 Antigravity `Stop` Nudge Hook & `review-pending` Skill
+- Copy `templates/antigravity-hooks/hooks.json` to your plugin root (`<plugin_dir>/hooks.json`) and `memory-nudge.py` to `<plugin_dir>/hooks/memory-nudge.py`. It triggers at most once per `conversationId` when the last user turn contains memory/correction cues, and falls back to `allow` on any exception.
+- Copy `templates/skills/review-pending/SKILL.md` to `<plugin_dir>/skills/review-pending/SKILL.md` for structured weekly review of `pending/_digest.md` and rolling freshness batches.
+
+### 4.3 Daily Shadow Evaluation (Windows Task Scheduler)
+Preview the daily `03:30` shadow-mode task first (dry-run by default), then pass `-Apply` to register:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/register-merge-task.ps1 -VaultRoot path\to\vault
+# Register after reviewing the preview:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/register-merge-task.ps1 -VaultRoot path\to\vault -Apply
+```
+> Index refresh note: after any manual or automated `domains/` edit, run `bm reindex --project agent-memory` (in `basic-memory==1.0.0`, `bm reindex` rebuilds both the project FTS index and vector embeddings).

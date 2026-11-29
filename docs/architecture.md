@@ -9,8 +9,8 @@
 | Layer | Location | Indexed by MCP? | Mutation Policy | Purpose |
 | --- | --- | --- | --- | --- |
 | **1. Static Core** | `core/core-profile.md` | **No** (`.bmignore`) | Human-edited; synced one-way into client configs via managed blocks | Always-on identity, security/privacy/auth redlines, conflict resolution header, memory routing rules |
-| **2. Dynamic Atomic Cards** | `domains/<domain>/*.md` | **Yes** (FTS5 + `sqlite-vec`) | Human-approved merges only; agents **never** write here directly | Compact (1–3 KB) durable domain rules with explicit TTL (`L0`/`L1`/`L2`) |
-| **3. Episodic Flow** | `episodes/YYYY-MM/*.md` | **Yes** | Append-only troubleshooting/experiment logs (`BUILT`/`MEASURED`/`LIVED`) | Searchable troubleshooting memory & writing source material; **never treated as permanent rules** |
+| **2. Dynamic Atomic Cards** | `domains/<domain>/*.md` | **Yes** (FTS5 + `sqlite-vec`) | Human-approved merges only; agents **never** write here directly | Compact (`<= 3072 B` body) durable domain rules with explicit TTL (`L0`/`L1`/`L2`) |
+| **3. Episodic Flow** | `episodes/YYYY-MM/*.md` | **Yes** | Agents may **create** new `normal`-sensitivity episodes (`BUILT`/`MEASURED`/`LIVED`, create-only, never edit existing) | Searchable troubleshooting memory & writing source material; **never treated as permanent rules** |
 | **4. Staging & Archive** | `pending/`, `archive/`, `../Restricted/` | **No** (`.bmignore` or physically outside root) | Agents append YAML patches to `pending/<agent>/YYYY-MM-DD.md` via file tools | Human review gate (`pending/`), vector-purged retirement (`archive/`), zero-index isolation (`Restricted/`) |
 
 ---
@@ -49,8 +49,9 @@ tags: [engineering, production]
 | **L1** | Methodologies, engineering/writing/risk rules | `180 days` | Semi-annual freshness check |
 | **L2** | Mutable environment/project/account facts | `60–90 days` | Mark `stale` past 90d; verify before citing |
 
-- **Physical Archival Rule**: When a card becomes `archived` or `superseded`, you MUST physically move the file into `archive/` and run `bm reindex` so both FTS5 and `sqlite-vec` entries are purged. Leaving `status: archived` inside `domains/` causes vector false-positives.
-- **Episode Lifecycle Decoupling**: `publish_status: raw | drafted | published | skip` tracks editorial conversion only. Even after `published` or `skip`, keep an episode `status: active` while it still holds troubleshooting value; archive it only when obsolete or past 30 days with no retention value.
+- **Staggered Rolling Review**: `audit-freshness.py` prints `[UPCOMING]` for active cards expiring within 30 days, emits a concentration notice whenever `>= 4` cards expire within any 7-day window, and supports `--review-batch N` to pick the oldest `N` active L1/L2 cards. **Only update `verified_at` on cards you actually verified**—never batch-refresh unverified cards.
+- **Physical Archival Rule**: When a card becomes `archived` or `superseded`, you MUST physically move the file into `archive/` and run `bm reindex --project <project>` so both FTS5 and `sqlite-vec` entries are purged. Leaving `status: archived` inside `domains/` causes vector false-positives.
+- **Episode Lifecycle Decoupling & Create-Only Rule (Plan B)**: `publish_status: raw | drafted | published | skip` tracks editorial conversion only. Even after `published` or `skip`, keep an episode `status: active` while it still holds troubleshooting value; archive it only when obsolete or past 30 days with no retention value. Agents may directly **create** new `episodes/YYYY-MM/YYYY-MM-DD-<slug>.md` files (create-only, never modify existing episodes), strictly with `sensitivity: normal` and `permalink` matching `episode-YYYYMMDD-<slug>`.
 
 ---
 
@@ -64,6 +65,8 @@ tags: [engineering, production]
 3. **Cross-Domain & Public-Publishing Redline**:
    - Ignore cross-domain false hits (e.g., private routine/health cards appearing during engineering or writing tasks).
    - Any public writing, social post, or external deliverable MUST NEVER cite `sensitivity: private` or `restricted` cards.
+4. **Audit Honesty ("Skipped != Passed")**:
+   - `audit-freshness.py` separates skipped checks (e.g., Git unavailable or sandbox permission errors) into `[SKIPPED: N]` and prints `[PARTIAL]` instead of `[OK]` whenever any check is skipped (`--strict` exits `3` on skips, `2` on warnings, `1` on errors).
 
 ---
 
@@ -77,6 +80,18 @@ Agents never mutate `domains/`. Instead, they append YAML patch proposals to `pe
   3. A fact change affects an existing `L2` card;
   4. `>= 30 min` hands-on troubleshooting produced reusable commands/config (`episode` candidate).
 - **Hard Bans**: Unattended/cron sessions, `restricted` data, and one-off trivia are strictly forbidden from writing `pending/`.
-- **Quotas & Deduplication**: Check existing `domains/` and `pending/` first; increment `hits` on matching `dedupe_key` (`<target_permalink>#<topic_slug>`). Max 1 entry per session, 3 per agent per day.
-- **Weekly Review**: Run `python scripts/audit-freshness.py --write-digest` to generate `pending/_digest.md`. Unreviewed drafts warn at 14 days and move to `pending/_expired/` at 30 days (`--expire-pending`). If approval rate stays `< 30%` for 2 weeks or weekly volume exceeds 15 entries, tighten gates.
+- **Schema & Deduplication**: Every candidate entry uses the fenced ```` ```yaml ```` schema defined in [`docs/pending-schema.md`](./pending-schema.md). Check existing `domains/` and `pending/` first; increment `hits` and append the session ID to `sessions` on matching `dedupe_key` (`<target_permalink>#<topic_slug>`). Max 1 entry per session, 3 per agent per day.
+- **Weekly Review**: Run `python scripts/memory-merge.py --root <vault> --mode shadow` followed by `python scripts/audit-freshness.py --root <vault> --write-digest --review-batch 3` to generate `pending/_digest.md` with per-entry diffs, shadow verdicts, and a rolling review batch. Decided entries move to `pending/_done/YYYY-MM.md`. Unreviewed drafts warn at 14 days and move to `pending/_expired/` at 30 days (`--expire-pending`). If approval rate stays `< 30%` for 2 weeks or weekly volume exceeds 15 entries, tighten gates.
 - **Git Exception**: Routine writes to `pending/` and `episodes/` never auto-commit, and unrelated commits MUST NEVER stage `pending/`.
+
+### L1 Semi-Automatic Memory (Phased Rollout)
+
+| Phase | Mechanism | Status |
+| --- | --- | --- |
+| **P1 (Nudge)** | Client `Stop` hook (`templates/antigravity-hooks/`) reminds the agent once per conversation when trigger phrases appear | Optional, safe by default |
+| **P2 (Shadow)** | Deterministic `scripts/memory-merge.py --mode shadow` evaluates `pending/` daily into `pending/_shadow/YYYY-MM-DD.jsonl` without touching `domains/` | Default mode (`enabled_apply: false`) |
+| **P3 (Auto-Merge)** | `scripts/memory-merge.py --mode apply` merges whitelisted L2 updates via single-file `memory(auto): <dedupe_key>` commits | **Not active until P3 gate passes & user authorizes** |
+
+**P3 Rule Clause (inactive before P3 authorization / P3 启用前不生效)**:
+
+> Agents still MUST NOT edit `domains/` directly. Only the deterministic script `memory-merge.py` may—when `enabled_apply=true`—auto-merge `pending/` entries that satisfy the full whitelist (`L2` card, `status: active`, `sensitivity: normal`, domain not in `excluded_domains`, `op` in `append`/exact-single-match `replace`, qualified evidence, zero blocklist keywords, `after <= 300B`, merged card body `<= 3072B`, no conflicting `dedupe_key`) as single-file `memory(auto): <dedupe_key>` commits without updating `verified_at`. Auto-merges are audited in weekly review and can be reverted via `git revert`; `>= 2` reverts within 7 days automatically trip `pending/_auto-merge.paused` (circuit breaker). Activation requires shadow-mode `samples >= 10` and `agreement >= 90%`, plus explicit written user authorization.

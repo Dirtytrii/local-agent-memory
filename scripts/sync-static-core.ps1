@@ -16,7 +16,8 @@ param(
     [switch]$Apply,
     [switch]$Force,
     [string]$CorePath = '',
-    [string]$ManifestPath = ''
+    [string]$ManifestPath = '',
+    [switch]$QuietUnchanged
 )
 
 Set-StrictMode -Version Latest
@@ -71,6 +72,7 @@ function Render-CoreContent {
     )
 
     $text = Normalize-Lf $RawCore
+    $text = [regex]::Replace($text, '<!-- core-verified-at:[^>]*?-->\n?', '')
 
     if ($Mode -eq 'lite') {
         $liteMatch = [regex]::Match(
@@ -134,6 +136,7 @@ $CorePath = (Resolve-Path $CorePath).Path
 $RawCore = [System.IO.File]::ReadAllText($CorePath, $Utf8NoBom)
 $SrcSha = Get-SourceGitSha -FilePath $CorePath
 
+$HomeDir = if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) { $env:USERPROFILE } else { $HOME }
 $DefaultTargets = @(
     [pscustomobject]@{
         name         = 'antigravity'
@@ -141,7 +144,7 @@ $DefaultTargets = @(
         renderTarget = 'antigravity'
         mode         = 'full'
         strategy     = 'antigravity_frontmatter_replace'
-        path         = Join-Path $env:USERPROFILE '.gemini\config\plugins\personal-memory\rules\core-profile.md'
+        path         = Join-Path $HomeDir '.gemini/config/plugins/personal-memory/rules/core-profile.md'
     },
     [pscustomobject]@{
         name         = 'codex'
@@ -149,7 +152,7 @@ $DefaultTargets = @(
         renderTarget = 'codex'
         mode         = 'full'
         strategy     = 'preserve_outside_append'
-        path         = Join-Path $env:USERPROFILE '.codex\AGENTS.md'
+        path         = Join-Path $HomeDir '.codex/AGENTS.md'
     }
 )
 
@@ -236,7 +239,9 @@ foreach ($t in $Selected) {
             Write-Host "  -> -Force specified; proceeding to overwrite drifted managed block." -ForegroundColor Yellow
         }
         elseif ($actualHash -eq $newHashShort -and $m.Groups[2].Value -eq $tRender) {
-            Write-Host "[UNCHANGED] ${tName} (${tPath}) | target=${tRender} mode=${tMode} bytes=${renderedBytes} sha256=${newHashShort}"
+            if (-not $QuietUnchanged) {
+                Write-Host "[UNCHANGED] ${tName} (${tPath}) | target=${tRender} mode=${tMode} bytes=${renderedBytes} sha256=${newHashShort}"
+            }
             continue
         }
 

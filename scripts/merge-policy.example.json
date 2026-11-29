@@ -1,0 +1,31 @@
+{
+  "enabled_apply": false,
+  "allowed_ops": [
+    "append",
+    "replace"
+  ],
+  "allowed_ttl_tiers": [
+    "L2"
+  ],
+  "excluded_domains": [
+    "health"
+  ],
+  "max_after_bytes": 300,
+  "max_card_body_bytes": 3072,
+  "daily_limit": 3,
+  "weekly_limit": 10,
+  "breaker_reverts_7d": 2,
+  "blocklist_keywords": [
+    "授权",
+    "确认",
+    "push",
+    "deploy",
+    "下单",
+    "私钥",
+    "API Secret",
+    "2FA",
+    "只读",
+    "禁止",
+    "红线"
+  ]
+}

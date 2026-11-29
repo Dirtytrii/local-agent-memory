@@ -58,7 +58,14 @@ class RepoContractTests(unittest.TestCase):
             self.assertIn("Linux home path", res.stdout)
 
     def test_demo_vault_strict_audit(self) -> None:
-        res = run_py(SCRIPTS_DIR / "audit-freshness.py", "--root", str(DEMO_VAULT), "--strict")
+        res = run_py(
+            SCRIPTS_DIR / "audit-freshness.py",
+            "--root",
+            str(DEMO_VAULT),
+            "--today",
+            "2026-11-27",
+            "--strict",
+        )
         self.assertEqual(res.returncode, 0, msg=f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
 
     def test_sync_static_core_lifecycle_and_guards(self) -> None:

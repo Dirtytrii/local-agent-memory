@@ -70,8 +70,11 @@ flowchart LR
   - Supports per-target conditional blocks (`<!-- target: ... -->`) and compact `core-lite` (`<= 2 KB`) extraction;
   - Protects YAML frontmatter lines 1–3 (`trigger: always_on`), creates first-run `.bak` backups, aborts with line diff on SHA-256 drift, enforces UTF-8 (no BOM) + LF, and refuses to touch `USER.md` / `MEMORY.md`.
 - **Read-Only Freshness & Governance Auditor** ([`scripts/audit-freshness.py`](scripts/audit-freshness.py)):
-  - Zero writes by default; validates frontmatter schema, `permalink` prefixes (`<domain>-*` vs `episode-YYYYMMDD-*`), `L0`/`L1`/`L2` TTL expiry, relative Markdown link integrity, UTF-8/LF hygiene, unauthorized `domains/` uncommitted edits, and `pending/` 14d/30d aging.
-  - Explicit `--write-digest` generates `pending/_digest.md` for weekly human review.
+  - Zero writes by default; validates frontmatter schema, `permalink` prefixes (`<domain>-*` vs `episode-YYYYMMDD-*`), `<= 3072 B` card body budget, `L0`/`L1`/`L2` TTL expiry & `[UPCOMING]`/`--review-batch` staggering, `core-verified-at` freshness, relative Markdown link integrity, UTF-8/LF hygiene, unauthorized `domains/` uncommitted edits, and `pending/` YAML-subset schema validation & 14d/30d aging.
+  - Reports skipped checks honestly (`[SKIPPED]` / `[PARTIAL]`, `--strict` exit `3`) so skipped Git checks never masquerade as `[OK]`.
+  - Explicit `--write-digest` generates `pending/_digest.md` with per-entry diffs, shadow verdicts, and rolling review batches.
+- **Deterministic L1 Shadow / Auto-Merge Engine** ([`scripts/memory-merge.py`](scripts/memory-merge.py)):
+  - Zero LLM calls; evaluates `pending/` against a strict L2 whitelist policy (`scripts/merge-policy.example.json`) in safe `shadow` mode by default, tracks shadow-vs-human agreement (`--report`, G10 gate: `>= 10` samples & `>= 90%` agreement), and includes circuit-breaker + post-merge audit rollback for opt-in P3 auto-merge.
 - **Production-Tested Windows Keep-Alive & Verification** ([`scripts/windows/`](scripts/windows/)):
   - Hidden-window `pythonw.exe` launcher (fixes `sys.stdin=None` crash under GUI-subsystem Python), `HF_HUB_OFFLINE=1` zero silent HuggingFace downloads, `NO_PROXY=127.0.0.1,localhost`, Task Scheduler 1-minute crash recovery, plus a read-only post-reboot G1/G8/security verification script (`verify-reboot-g1-g8.ps1`).
 - **G0–G9 Acceptance Gate Framework** ([`docs/evaluation-gates.md`](docs/evaluation-gates.md)):
@@ -144,12 +147,16 @@ Follow [`docs/client-setup.md`](docs/client-setup.md) to:
 local-agent-memory/
 ├── .github/workflows/ci.yml          # Ubuntu / macOS / Windows hygiene, audit & parity CI
 ├── docs/
-│   ├── architecture.md               # 4-layer model, frontmatter, TTL, B2 pending/, isolation
-│   ├── evaluation-gates.md           # G0-G9 acceptance matrix & red-team testing
-│   └── client-setup.md               # Antigravity, Codex, Hermes & keep-alive setup
+│   ├── architecture.md               # 4-layer model, frontmatter, TTL, B2 pending/, L1 rollout
+│   ├── pending-schema.md             # Fenced YAML-subset schema & _done/ archive contract
+│   ├── evaluation-gates.md           # G0-G10 acceptance matrix & red-team testing
+│   └── client-setup.md               # Antigravity, Codex, Hermes, hooks & keep-alive setup
 ├── scripts/
 │   ├── apply-zh-fts-patch.py         # Idempotent patcher for basic-memory==1.0.0
-│   ├── audit-freshness.py            # Read-only freshness, link, Git & pending/ auditor
+│   ├── audit-freshness.py            # Read-only freshness, budget, link, Git & pending/ auditor
+│   ├── pending_lib.py                # Stdlib YAML-subset parser for pending/ & _done/
+│   ├── memory-merge.py               # Deterministic L1 shadow/apply auto-merge engine
+│   ├── merge-policy.example.json     # Whitelist policy template (enabled_apply: false)
 │   ├── check-repo-hygiene.py         # UTF-8/LF & path/secret zero-leak gate
 │   ├── sync-static-core.py           # Cross-platform managed-block core synchronizer
 │   ├── sync-static-core.ps1          # PowerShell managed-block core synchronizer
@@ -158,8 +165,9 @@ local-agent-memory/
 │   └── windows/
 │       ├── run_mcp_server.py         # Hidden-window pythonw.exe MCP launcher
 │       ├── register-task-scheduler.ps1
+│       ├── register-merge-task.ps1   # Daily shadow-mode Task Scheduler helper (dry-run default)
 │       └── verify-reboot-g1-g8.ps1   # Read-only post-reboot G1/G8/security verifier
-├── templates/                        # Config snippets + posix/ systemd & launchd keep-alive units
+├── templates/                        # Client configs, posix/ units, skills/, antigravity-hooks/, git-hooks/
 ├── tests/
 │   └── test_repo_contracts.py        # End-to-end audit, sync parity & patcher stub tests
 └── examples/

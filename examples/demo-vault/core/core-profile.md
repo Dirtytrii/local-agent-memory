@@ -1,3 +1,4 @@
+<!-- core-verified-at: 2026-11-27 -->
 <!-- core-lite:begin -->
 > **Conflict Resolution**: Security, privacy, and auth redlines here win; tone/persona follow the host client; if facts conflict with local `USER.md`/`MEMORY.md`, this block wins and you must notify the user.
 
