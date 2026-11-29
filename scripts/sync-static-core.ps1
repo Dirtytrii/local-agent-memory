@@ -136,6 +136,7 @@ $CorePath = (Resolve-Path $CorePath).Path
 $RawCore = [System.IO.File]::ReadAllText($CorePath, $Utf8NoBom)
 $SrcSha = Get-SourceGitSha -FilePath $CorePath
 
+$HomeDir = if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) { $env:USERPROFILE } else { $HOME }
 $DefaultTargets = @(
     [pscustomobject]@{
         name         = 'antigravity'
@@ -143,7 +144,7 @@ $DefaultTargets = @(
         renderTarget = 'antigravity'
         mode         = 'full'
         strategy     = 'antigravity_frontmatter_replace'
-        path         = Join-Path $env:USERPROFILE '.gemini\config\plugins\personal-memory\rules\core-profile.md'
+        path         = Join-Path $HomeDir '.gemini/config/plugins/personal-memory/rules/core-profile.md'
     },
     [pscustomobject]@{
         name         = 'codex'
@@ -151,7 +152,7 @@ $DefaultTargets = @(
         renderTarget = 'codex'
         mode         = 'full'
         strategy     = 'preserve_outside_append'
-        path         = Join-Path $env:USERPROFILE '.codex\AGENTS.md'
+        path         = Join-Path $HomeDir '.codex/AGENTS.md'
     }
 )
 
