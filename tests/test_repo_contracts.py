@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -203,6 +205,12 @@ class RepoContractTests(unittest.TestCase):
             self.assertIn("[BLOCKED]", blocked.stdout)
 
     def test_example_manifests_dry_run(self) -> None:
+        # Even a dry-run opens existing targets to check for drift.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        homes = patch.dict(os.environ, dict.fromkeys(("HOME", "USERPROFILE", "LOCALAPPDATA"), directory.name))
+        homes.start()
+        self.addCleanup(homes.stop)
         sync_py = SCRIPTS_DIR / "sync-static-core.py"
         for manifest_name in ("sync-targets.example.json", "sync-targets.posix.example.json"):
             res = run_py(
