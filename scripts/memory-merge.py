@@ -15,13 +15,15 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pending_lib
 
@@ -49,8 +51,6 @@ DEFAULT_POLICY: dict[str, Any] = {
         "红线",
     ],
 }
-
-HEADING_RE = re.compile(r"^(#{1,6})\s+.*$")
 
 
 def parse_frontmatter_split(text: str) -> tuple[dict[str, str], str, str]:
@@ -106,79 +106,117 @@ def update_frontmatter_updated_at(fm_block: str, today_str: str) -> str:
     return "".join(out)
 
 
-def index_domain_cards(root: Path) -> dict[str, tuple[Path, dict[str, str], str, str]]:
+def index_domain_cards(root: Path, snapshots: dict[str, bytes] | None = None) -> dict[str, tuple[Path, dict[str, str], str, str]]:
     """Map permalink -> (path, frontmatter, fm_block, body) for all domains/*/*.md (excluding _index.md)."""
     cards: dict[str, tuple[Path, dict[str, str], str, str]] = {}
-    domains_dir = root / "domains"
-    if not domains_dir.exists():
+    domains_dir = root.resolve() / "domains"
+    ambiguous = set()
+    if domains_dir.resolve() != domains_dir or not domains_dir.exists():
         return cards
     for dom_dir in sorted(domains_dir.iterdir()):
-        if not dom_dir.is_dir() or dom_dir.name.startswith("."):
+        if dom_dir.resolve() != dom_dir or not dom_dir.is_dir() or dom_dir.name.startswith("."):
             continue
         for md in sorted(dom_dir.glob("*.md")):
-            if md.name == "_index.md":
+            if md.resolve() != md or md.name == "_index.md":
                 continue
-            txt = md.read_text(encoding="utf-8", errors="replace")
+            raw = md.read_bytes()
+            txt = raw.decode("utf-8")
             fm, fm_block, body = parse_frontmatter_split(txt)
             perm = fm.get("permalink", "").strip()
-            if perm:
+            if perm in cards:
+                ambiguous.add(perm)
+                del cards[perm]
+            if perm and perm not in ambiguous:
+                if snapshots is not None:
+                    snapshots[perm] = raw
                 cards[perm] = (md, fm, fm_block, body)
     return cards
 
 
-def find_section_span(body: str, section_heading: str) -> tuple[int, int] | None:
-    """Find (heading_line_idx, insert_line_idx) for an exact section heading in body.
-
-    insert_line_idx is the line index right before the next heading of same or higher level, or len(lines).
-    """
+def _scan(body: str) -> tuple[list[str], dict[int, int], set[int]]:
+    """Record visible ATX headings and fenced lines, including both delimiters."""
     lines = body.split("\n")
-    target = section_heading.strip()
-    m_target = HEADING_RE.match(target)
-    target_level = len(m_target.group(1)) if m_target else 2
+    headings = {}
+    fenced = set()
+    marker = ""
+    for i, line in enumerate(lines):
+        if marker:
+            fenced.add(i)
+            closer = line.rstrip(" \t").lstrip(" ")
+            if (len(line) - len(line.lstrip(" ")) <= 3 and closer.startswith(marker)
+                    and not closer.strip(marker[0])):
+                marker = ""
+            continue
+        opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if opening:
+            marker = opening[1]
+            if marker.startswith("`") and "`" in opening[2]:
+                raise ValueError("ambiguous backtick fence")
+            fenced.add(i)
+        elif re.match(r"^\s*(?:(?:>|(?:[-+*]|\d+[.)])\s)\s*)*(?:`{3,}|~{3,})", line):
+            raise ValueError("unsupported nested fence")
+        elif re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", line):
+            headings[i] = len(line.strip().split()[0])
+    if marker:
+        raise ValueError("unclosed code fence")
+    return lines, headings, fenced
 
-    start_idx = -1
-    for i, ln in enumerate(lines):
-        if ln.strip() == target:
-            start_idx = i
-            break
-    if start_idx == -1:
+
+def _section(body: str, section: str):
+    lines, headings, fenced = _scan(body)
+    matches = [i for i in headings if lines[i].strip() == section.strip()]
+    if len(matches) != 1:
+        raise ValueError("section heading must be visible and unique")
+    start = matches[0]
+    end = next((i for i in headings if i > start and headings[i] <= headings[start]), len(lines))
+    return start, end, lines, headings, fenced
+
+
+def find_section_span(body: str, section_heading: str) -> tuple[int, int] | None:
+    try:
+        return _section(body, section_heading)[:2]
+    except ValueError:
         return None
-
-    end_idx = len(lines)
-    for j in range(start_idx + 1, len(lines)):
-        m = HEADING_RE.match(lines[j].strip())
-        if m and len(m.group(1)) <= target_level:
-            end_idx = j
-            break
-    return start_idx, end_idx
 
 
 def simulate_merge_body(body: str, op: str, section: str, before: str, after: str) -> tuple[str | None, str | None]:
-    """Return (new_body, error_reason) for append or replace."""
-    span = find_section_span(body, section)
-    if span is None:
-        return None, f"section heading not found verbatim: {section!r}"
-
-    if op == "replace":
-        count = body.count(before)
-        if count == 0:
-            return None, "replace 'before' text not found verbatim in target card"
-        if count > 1:
-            return None, f"replace 'before' text matched {count} times (must match exactly once)"
-        return body.replace(before, after, 1), None
-
-    if op == "append":
-        _, end_idx = span
-        lines = body.split("\n")
-        # Insert before trailing blank lines preceding the next heading (or EOF)
-        insert_at = end_idx
-        while insert_at > 0 and lines[insert_at - 1].strip() == "":
-            insert_at -= 1
-        after_lines = after.rstrip("\n").split("\n")
-        new_lines = lines[:insert_at] + after_lines + lines[insert_at:]
-        return "\n".join(new_lines), None
-
-    return None, f"unsupported op for auto-merge: {op!r}"
+    try:
+        start, end, lines, headings, fenced = _section(body, section)
+        if not after.strip():
+            raise ValueError("empty replacement")
+        if op == "append":
+            while end > start + 1 and not lines[end - 1].strip():
+                end -= 1
+            lines.insert(end, after.rstrip("\n"))
+        elif op == "replace":
+            if not before.strip():
+                raise ValueError("empty replace pattern")
+            # Search contiguous prose runs independently. Count overlapping matches.
+            hits = []
+            first = start + 1
+            for i in range(first, end + 1):
+                if i != end and i not in headings and i not in fenced:
+                    continue
+                run = "\n".join(lines[first:i])
+                offset = run.find(before)
+                if offset >= 0:
+                    if hits or run.find(before, offset + 1) >= 0:
+                        raise ValueError("ambiguous replacement")
+                    hits.append((first, i, run.replace(before, after, 1)))
+                first = i + 1
+            if not hits:
+                raise ValueError("replace pattern absent in section prose")
+            first, stop, replacement = hits[0]
+            lines[first:stop] = [replacement]
+        else:
+            raise ValueError("unsupported operation")
+        result = "\n".join(lines)
+        _section(result, section)
+        if result == body:
+            raise ValueError("no change")
+        return result, None
+    except ValueError as exc:
+        return None, str(exc)
 
 
 def load_policy(policy_path: Path | None) -> dict[str, Any]:
@@ -324,13 +362,139 @@ def count_recent_commits(git_root: Path, prefix: str, since_str: str) -> int:
 
 def is_file_clean_in_git(git_root: Path, rel_path: str) -> bool:
     proc = subprocess.run(
-        ["git", "-C", str(git_root), "status", "--porcelain", "--", rel_path],
+        ["git", "-C", str(git_root), "--literal-pathspecs", "status", "--porcelain", "--", rel_path],
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=False,
     )
     return proc.returncode == 0 and proc.stdout.strip() == ""
+
+
+def _hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class ChangePlan(NamedTuple):
+    path: Path
+    request: tuple[str, ...]
+    original: bytes
+    result: bytes
+    base_sha256: str
+    result_sha256: str
+    fingerprint: str
+
+
+def _replace_checked(path: Path, expected: bytes, new: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_bytes(new)
+        shutil.copymode(path, tmp)
+        if path.resolve() != path or path.read_bytes() != expected:
+            raise ValueError("target changed before atomic replacement")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+class MergeSession:
+    """One in-memory preview. Caller owns eligibility checks and review decisions."""
+
+    def __init__(self, root: Path, today: str):
+        self.root = root.resolve()
+        self.today = dt.date.fromisoformat(today).isoformat()
+        self.git = get_git_toplevel(self.root)
+        if self.git is None:
+            raise ValueError("not a Git vault")
+        self._prepared = None
+
+    def prepare_change(self, target: str, section: str, op: str, before: str, after: str,
+                       candidate_id: str, scope: str, evidence_sha256: str) -> ChangePlan:
+        self._prepared = None
+        request = (target, section, op, before, after, candidate_id, scope, evidence_sha256)
+        if not candidate_id or not re.fullmatch("[a-f0-9]{64}", evidence_sha256):
+            raise ValueError("invalid evidence binding")
+        snapshots = {}
+        cards = index_domain_cards(self.root, snapshots)
+        if target not in cards or target.startswith(("NEW:", "core/")) or target == "core-profile":
+            raise ValueError("missing or ambiguous target")
+        path, fm, block, body = cards[target]
+        if (scope != "domain:" + path.parent.name or fm.get("domain") != path.parent.name
+                or fm.get("kind") != "card" or fm.get("status") != "active"
+                or fm.get("sensitivity") != "normal"):
+            raise ValueError("invalid domain or card")
+        rel = path.relative_to(self.git).as_posix()
+        if not is_file_clean_in_git(self.git, rel) or subprocess.run(
+            ["git", "-C", str(self.git), "--literal-pathspecs", "ls-files",
+             "--error-unmatch", "--", rel], capture_output=True
+        ).returncode:
+            raise ValueError("uncommitted target")
+        original = snapshots[target]
+        remaining = original.replace(b"\r\n", b"")
+        if b"\r" in remaining or (b"\r" in original and b"\n" in remaining) or "\r" in after:
+            raise ValueError("mixed line endings")
+        merged, error = simulate_merge_body(body, op, section, before, after)
+        if error:
+            raise ValueError(error)
+        newline = "\r\n" if b"\r" in original else "\n"
+        if len(merged.replace("\n", newline).encode()) > 3072:
+            raise ValueError("body exceeds 3072 bytes")
+        result = (update_frontmatter_updated_at(block, self.today) + merged).replace("\n", newline).encode()
+        base, final = _hash(original), _hash(result)
+        fingerprint = _hash(json.dumps([1, rel, self.today, request, base, final]).encode())
+        self._prepared = ChangePlan(path, request, original, result, base, final, fingerprint)
+        return self._prepared
+
+    def apply_prepared_change(self, plan: ChangePlan, approval: str) -> str:
+        return self._apply(plan, approval, "memory(review)")
+
+    def _apply(self, plan: ChangePlan, approval: str, prefix: str) -> str:
+        issued, self._prepared = self._prepared, None
+        if issued is None or plan is not issued or approval != plan.fingerprint:
+            raise ValueError("missing or untrusted approval")
+        git = ["git", "-C", str(self.git), "--literal-pathspecs"]
+        lock = Path(subprocess.check_output(git + ["rev-parse", "--absolute-git-dir"],
+                                            encoding="utf-8").strip()) / "memory-merge.lock"
+        try:
+            lock.mkdir()
+        except FileExistsError:
+            raise ValueError("another writer holds the vault lock") from None
+        try:
+            current = self.prepare_change(*plan.request)
+            if current != plan:
+                raise ValueError("stale preview")
+            return self._commit(plan, git, prefix)
+        finally:
+            self._prepared = None
+            lock.rmdir()
+
+    def _commit(self, plan: ChangePlan, git: list[str], prefix: str) -> str:
+        path = plan.path
+        rel = path.relative_to(self.git).as_posix()
+        head = subprocess.check_output(git + ["rev-parse", "HEAD"])
+        _replace_checked(path, plan.original, plan.result)
+        try:
+            audit = Path(__file__).resolve().with_name("audit-freshness.py")
+            checked = subprocess.run([sys.executable, str(audit), "--root", str(self.root),
+                                      "--today", self.today], capture_output=True)
+            if checked.returncode != 0:
+                raise ValueError("post-merge audit failed")
+            if path.resolve() != path or path.read_bytes() != plan.result:
+                raise ValueError("external edit before commit")
+            committed = subprocess.run(git + ["commit", "-m", f"{prefix}: 更新单卡 {plan.fingerprint[:16]}",
+                                               "-m", f"sha256: {plan.result_sha256}", "--", rel],
+                                       capture_output=True)
+            if committed.returncode:
+                raise ValueError("commit failed")
+        except BaseException:
+            if path.resolve() == path and path.exists() and path.read_bytes() == plan.result:
+                if subprocess.check_output(git + ["rev-parse", "HEAD"]) == head:
+                    _replace_checked(path, plan.result, plan.original)
+            raise
+        if path.resolve() != path or path.read_bytes() != plan.result:
+            raise ValueError("external edit after commit")
+        return subprocess.check_output(git + ["rev-parse", "HEAD"]).decode().strip()
 
 
 def run_report(root: Path) -> int:
@@ -514,7 +678,7 @@ def main() -> int:
     daily_used = count_recent_commits(git_root, "memory(auto):", "1 day ago")
     weekly_used = count_recent_commits(git_root, "memory(auto):", "7 days ago")
 
-    audit_script = Path(__file__).resolve().parent / "audit-freshness.py"
+    session = MergeSession(root, today.isoformat())
     merged_count = 0
 
     for e in entries:
@@ -523,78 +687,27 @@ def main() -> int:
             break
 
         # Refresh cards view in case an earlier entry updated a card
-        cards = index_domain_cards(root)
+        snapshots = {}
+        cards = index_domain_cards(root, snapshots)
         eligible, reasons, new_body = evaluate_entry(e, cards, policy, conflicts)
         if not eligible or new_body is None:
             print(f"[MANUAL] {e.get_str('id')}: {'; '.join(reasons)}")
             continue
 
         target = e.get_str("target")
-        card_path, _, fm_block, _ = cards[target]
-        rel_card_git = card_path.resolve().relative_to(git_root).as_posix()
-        if not is_file_clean_in_git(git_root, rel_card_git):
-            print(f"[MANUAL] {e.get_str('id')}: target card has uncommitted Git changes ({rel_card_git})")
-            continue
-
-        original_bytes = card_path.read_bytes()
-        updated_fm = update_frontmatter_updated_at(fm_block, today.isoformat())
-        new_text = (updated_fm + new_body).replace("\r\n", "\n").rstrip("\n") + "\n"
-        card_path.write_bytes(new_text.encode("utf-8"))
-
-        audit_res = subprocess.run(
-            [sys.executable, str(audit_script), "--root", str(root), "--today", today.isoformat()],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        if audit_res.returncode == 1:
-            card_path.write_bytes(original_bytes)
-            print(f"[MANUAL] {e.get_str('id')}: post-merge audit failed (reverted file)")
-            continue
-
-        dedupe = e.get_str("dedupe_key")
-        commit_body = (
-            f"entry_id: {e.get_str('id')}\n"
-            f"agent: {e.get_str('agent')}\n"
-            f"sessions: {e.get_str('sessions', '[]')}\n"
-            f"evidence_type: {e.get_str('evidence_type')}\n"
-            f"evidence: {e.get_str('evidence')}"
-        )
-        commit_res = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(git_root),
-                "commit",
-                "-m",
-                f"memory(auto): {dedupe}",
-                "-m",
-                commit_body,
-                "--",
-                rel_card_git,
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        if commit_res.returncode != 0:
-            card_path.write_bytes(original_bytes)
-            print(
-                f"[MANUAL] {e.get_str('id')}: git commit failed (reverted file): "
-                f"{(commit_res.stderr or commit_res.stdout).strip()}"
+        try:
+            plan = session.prepare_change(
+                target, e.get_str("section"), e.get_str("op"), e.get_str("before"),
+                e.get_str("after"), e.get_str("id"), "domain:" + cards[target][0].parent.name,
+                _hash(e.raw_yaml.encode()),
             )
+            if plan.original != snapshots[target] or plan.path != cards[target][0]:
+                raise ValueError("target changed since eligibility check")
+            commit_sha = session._apply(plan, plan.fingerprint, "memory(auto)")
+            rel_card_git = plan.path.relative_to(git_root).as_posix()
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            print(f"[MANUAL] {e.get_str('id')}: {exc}")
             continue
-
-        sha_proc = subprocess.run(
-            ["git", "-C", str(git_root), "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        commit_sha = sha_proc.stdout.strip() or "unknown"
 
         done_dir = root / "pending" / "_done"
         done_dir.mkdir(parents=True, exist_ok=True)

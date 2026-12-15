@@ -39,7 +39,7 @@ created_at: 2026-11-27
 | `target` | Yes | Existing card `permalink`, or `NEW:<domain>-<slug>` when `op: new_card` |
 | `op` | Yes | `append` \| `replace` \| `new_card` \| `ttl_refresh` |
 | `section` | `append`/`replace` | Exact Markdown heading line in the target card (e.g. `## 1. Environment`) |
-| `before` | `replace` | Non-empty verbatim text that appears **exactly once** in the target card |
+| `before` | `replace` | Non-empty verbatim text that appears **exactly once** outside code fences in the uniquely named target section |
 | `after` | `append`/`replace`/`new_card` | Non-empty Markdown content to insert or substitute |
 | `gate` | Yes | `correction` \| `preference` \| `l2_change` \| `handson30m` |
 | `evidence_type` | Yes | `user_quote` \| `verifiable_source` \| `agent_inference` |
@@ -59,6 +59,8 @@ To keep all scripts strictly Python standard-library only (no `PyYAML`), `script
 - `key: |` block scalar (preserving relative indentation)
 - `key: [a, b]` inline string list
 - `#` full-line comments and trailing comments on unquoted scalars
+
+Each key may occur only once per block, including empty values. A duplicate invalidates the whole block before shadow eligibility, with both line numbers relative to the YAML body. Sibling blocks are evaluated independently.
 
 Entries that use constructs outside this subset (nested mappings, multi-line `-` lists, folded `>` scalars, `{...}` inline maps) are flagged as `invalid` in `audit-freshness.py` and `pending/_digest.md` without blocking sibling entries.
 
