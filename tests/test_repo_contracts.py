@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -19,9 +18,10 @@ DEMO_VAULT = REPO_ROOT / "examples" / "demo-vault"
 DEMO_CORE = DEMO_VAULT / "core" / "core-profile.md"
 
 
-def run_py(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run_py(script: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(script), *args],
+        env=env,
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
@@ -208,9 +208,7 @@ class RepoContractTests(unittest.TestCase):
         # Even a dry-run opens existing targets to check for drift.
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        homes = patch.dict(os.environ, dict.fromkeys(("HOME", "USERPROFILE", "LOCALAPPDATA"), directory.name))
-        homes.start()
-        self.addCleanup(homes.stop)
+        env = dict(os.environ, HOME=directory.name, USERPROFILE=directory.name, LOCALAPPDATA=directory.name)
         sync_py = SCRIPTS_DIR / "sync-static-core.py"
         for manifest_name in ("sync-targets.example.json", "sync-targets.posix.example.json"):
             res = run_py(
@@ -219,6 +217,7 @@ class RepoContractTests(unittest.TestCase):
                 str(DEMO_CORE),
                 "--manifest-path",
                 str(SCRIPTS_DIR / manifest_name),
+                env=env,
             )
             self.assertEqual(res.returncode, 0, msg=f"{manifest_name}:\n{res.stdout}\n{res.stderr}")
 
