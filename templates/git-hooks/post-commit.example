@@ -1,50 +1,41 @@
 #!/usr/bin/env sh
-# Example Git post-commit hook for local-agent-memory.
-# Automatically syncs static core managed blocks to all configured clients whenever
-# core/core-profile.md is modified in HEAD.
-#
-# Copy to <vault-git-root>/.git/hooks/post-commit, adjust VAULT_REL_CORE and SYNC_CMD,
-# and ensure executable bit is set (`chmod +x .git/hooks/post-commit`).
-#
-# Safety:
-# - Runs dry-run first; only invokes --apply when exit code is 0 and [UPDATE] is present.
-# - NEVER passes --force. On [DRIFT] (exit code 2), logs and alerts for manual resolution.
-# - Always exits 0 so git commit is never disrupted.
-
-VAULT_REL_CORE="core/core-profile.md"
-SYNC_CMD="python scripts/sync-static-core.py --core-path ${VAULT_REL_CORE} --manifest-path scripts/sync-targets.local.json --quiet-unchanged"
+# Install as executable .git/hooks/post-commit in the vault root.
+# Keep the same commit across both phases. Never log profile text or force a write.
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
 LOG_DIR="${LOCALAPPDATA:-${HOME}/.local/state}/agent-memory"
-LOG_FILE="${LOG_DIR}/sync.log"
+LOG_FILE="$LOG_DIR/sync.log"
 
-changed=$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)
-if ! printf '%s\n' "$changed" | grep -Fxq "$VAULT_REL_CORE"; then
+abort_sync() {
+  mkdir -p "$LOG_DIR" 2>/dev/null || :
+  printf '[agent-memory] %s commit=%s\n' "$1" "$commit" >> "$LOG_FILE"
+  printf '[agent-memory] %s. Auto-sync aborted.\n' "$1" >&2
   exit 0
+}
+
+commit=$(git rev-parse --verify HEAD 2>/dev/null) || abort_sync "Cannot resolve HEAD"
+changed=$(git diff-tree --root -m --no-commit-id --name-only -r "$commit" -- core/core-profile.md) ||
+  abort_sync "Cannot inspect commit"
+[ -n "$changed" ] || exit 0
+
+sync_core() {
+  python scripts/sync-static-core.py --source-commit "$commit" \
+    --manifest-path scripts/sync-targets.local.json --quiet-unchanged "$@"
+}
+
+out=$(sync_core 2>&1)
+case $? in
+  0) ;;
+  2) abort_sync "[DRIFT] Managed block drift detected" ;;
+  *) abort_sync "Static core dry-run failed" ;;
+esac
+snapshot=$(printf '%s\n' "$out" | sed -n 's/^SNAPSHOT=\([0-9a-f]*\)$/\1/p')
+[ "${#snapshot}" -eq 64 ] || abort_sync "Missing sync snapshot"
+if printf '%s\n' "$out" | grep -Eq '^\[(UPDATE|INJECT)'; then
+  sync_core --apply --expected-snapshot "$snapshot" >/dev/null 2>&1
+  case $? in
+    0) printf '[agent-memory] Static core synced from %s.\n' "$commit" ;;
+    2) abort_sync "[DRIFT] Managed block drift detected" ;;
+    *) abort_sync "Static core apply failed" ;;
+  esac
 fi
-
-mkdir -p "$LOG_DIR" 2>/dev/null || true
-ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "now")
-
-out=$($SYNC_CMD 2>&1)
-rc=$?
-
-if [ "$rc" -eq 0 ]; then
-  if printf '%s\n' "$out" | grep -q '\[UPDATE\]\|\[INJECT'; then
-    apply_out=$($SYNC_CMD --apply 2>&1)
-    apply_rc=$?
-    printf '[%s] auto-sync apply rc=%s\n%s\n' "$ts" "$apply_rc" "$apply_out" >> "$LOG_FILE"
-    if [ "$apply_rc" -eq 0 ]; then
-      printf '[agent-memory] Static core synced to configured clients.\n'
-    else
-      printf '[agent-memory][WARN] Static core apply failed (rc=%s); see %s\n' "$apply_rc" "$LOG_FILE" >&2
-    fi
-  fi
-elif [ "$rc" -eq 2 ]; then
-  printf '[%s] DRIFT detected (rc=2); NOT using --force:\n%s\n' "$ts" "$out" >> "$LOG_FILE"
-  printf '\n[agent-memory][DRIFT] Managed block drift detected! Auto-sync aborted (never uses --force).\n' >&2
-  printf 'Run dry-run manually to inspect diff, or see: %s\n\n' "$LOG_FILE" >&2
-else
-  printf '[%s] sync dry-run error (rc=%s):\n%s\n' "$ts" "$rc" "$out" >> "$LOG_FILE"
-  printf '[agent-memory][ERROR] Static core dry-run failed (rc=%s); see %s\n' "$rc" "$LOG_FILE" >&2
-fi
-
 exit 0

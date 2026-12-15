@@ -115,7 +115,7 @@ Verify with `codex mcp list`. Sync `~/.codex/AGENTS.md` with strategy `preserve_
 ## 4. Automation Hooks & Shadow Auto-Merge
 
 ### 4.1 Post-Commit Static Core Auto-Sync
-Copy `templates/git-hooks/post-commit.example` to `<vault-git-root>/.git/hooks/post-commit`, adjust `VAULT_REL_CORE` and `SYNC_CMD`, and make it executable. Whenever `core/core-profile.md` changes in `HEAD`, the hook runs `sync-static-core.py --quiet-unchanged` in dry-run mode first, applies only on clean `[UPDATE]`, and never passes `--force` (on `[DRIFT]` exit code `2`, it logs and alerts without blocking `git commit`).
+Install the matching `scripts/sync-static-core.py` and an explicit `scripts/sync-targets.local.json` in the vault Git root. Copy `templates/git-hooks/post-commit.example` to `<vault-git-root>/.git/hooks/post-commit` and make it executable. The hook pins the triggering commit, reads its `core/core-profile.md` blob with `--source-commit`, and passes the dry-run fingerprint back via `--expected-snapshot` for updates and first injections. Unstaged core edits stay local. Missing blobs, drift or snapshot mismatches stop synchronization with a warning without blocking the commit. The hook never uses `--force`. Manual `--core-path` still reads the working tree.
 
 ### 4.2 Antigravity `Stop` Nudge Hook & `review-pending` Skill
 - Copy `templates/antigravity-hooks/hooks.json` to your plugin root (`<plugin_dir>/hooks.json`) and `memory-nudge.py` to `<plugin_dir>/hooks/memory-nudge.py`. It triggers at most once per `conversationId` when the last user turn contains memory/correction cues, and falls back to `allow` on any exception.

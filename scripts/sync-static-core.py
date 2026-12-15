@@ -196,6 +196,30 @@ def read_utf8_text(path: Path) -> str:
     return raw.decode("utf-8")
 
 
+CORE_PATH = "core/core-profile.md"
+
+
+def committed_core(commit: str) -> tuple[str, str]:
+    """Read a regular file from the specified commit at the vault Git root."""
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
+        raise ValueError("A full commit object ID is required")
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(
+            ["git", "--no-replace-objects", *args], capture_output=True, check=True,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        ).stdout
+
+    if git("rev-parse", "--show-prefix").strip() or git("cat-file", "-t", commit) != b"commit\n":
+        raise ValueError("Expected a commit in the current vault root")
+    entry = git("ls-tree", commit, "--", CORE_PATH)
+    match = re.fullmatch(rb"100(?:644|755) blob ([a-f0-9]+)\tcore/core-profile\.md\n", entry)
+    if not match:
+        raise ValueError("Committed core must be a regular file")
+    blob = match[1].decode("ascii")
+    return blob, git("cat-file", "blob", blob).decode("utf-8-sig")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Cross-platform managed-block static core synchronizer for local-agent-memory."
@@ -203,7 +227,10 @@ def main() -> int:
     parser.add_argument("--target", default="all", help="Target name, group, renderTarget, or 'all'")
     parser.add_argument("--apply", action="store_true", help="Write changes to disk (default is dry-run)")
     parser.add_argument("--force", action="store_true", help="Overwrite drifted managed blocks")
-    parser.add_argument("--core-path", default="", help="Path to source core/core-profile.md")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--core-path", default="", help="Path to source core/core-profile.md")
+    source.add_argument("--source-commit", help="Full vault commit ID (run from the vault root)")
+    parser.add_argument("--expected-snapshot", help="Dry-run fingerprint required for commit-mode apply")
     parser.add_argument("--manifest-path", default="", help="Path to target manifest JSON")
     parser.add_argument(
         "--quiet-unchanged",
@@ -213,17 +240,25 @@ def main() -> int:
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
-    core_path = (
-        Path(args.core_path).resolve()
-        if args.core_path
-        else (script_dir.parent / "core" / "core-profile.md").resolve()
-    )
-    if not core_path.exists():
-        print(f"[ERROR] Core profile not found: {core_path}", file=sys.stderr)
-        return 1
-
-    raw_core = read_utf8_text(core_path)
-    src_sha = get_source_git_sha(core_path)
+    pinned = args.source_commit is not None
+    snapshot = []
+    if pinned:
+        if args.force or not args.manifest_path or (args.apply and not args.expected_snapshot):
+            parser.error("Committed sync requires an explicit manifest, no force and a snapshot on apply")
+        core_path = Path(CORE_PATH)
+        src_sha = args.source_commit
+        blob, raw_core = committed_core(src_sha)
+        print(f"Blob: {blob}")
+        snapshot.extend([src_sha, blob, sha256_hex(raw_core), args.target])
+    else:
+        if args.expected_snapshot is not None:
+            parser.error("--expected-snapshot requires --source-commit")
+        core_path = (Path(args.core_path) if args.core_path else script_dir.parent / CORE_PATH).resolve()
+        if not core_path.exists():
+            print(f"[ERROR] Core profile not found: {core_path}", file=sys.stderr)
+            return 1
+        raw_core = read_utf8_text(core_path)
+        src_sha = get_source_git_sha(core_path)
     target_list = load_targets(script_dir, args.manifest_path)
 
     selected = [
@@ -244,10 +279,12 @@ def main() -> int:
             f"[WARN] No targets matched filter '{args.target}'. Copy scripts/sync-targets.example.json "
             "(or sync-targets.posix.example.json) to scripts/sync-targets.local.json to register custom targets."
         )
-        return 0
+        return 1 if pinned else 0
 
     drift_count = 0
     error_count = 0
+    writes = []
+    seen = set()
 
     for t in selected:
         t_name = str(t["name"])
@@ -256,7 +293,12 @@ def main() -> int:
         t_mode = str(t["mode"])
         t_strategy = str(t["strategy"])
 
-        if t_path.name in ("USER.md", "MEMORY.md"):
+        if pinned:
+            t_path = t_path.resolve(strict=False)
+            if t_path in seen:
+                raise ValueError("Duplicate sync destination")
+            seen.add(t_path)
+        if t_path.name.upper() in ("USER.MD", "MEMORY.MD"):
             print(
                 f"[BLOCKED] {t_name}: Refusing to modify {t_path} "
                 "(native agent scratchpads must not be overwritten)."
@@ -282,16 +324,25 @@ def main() -> int:
         )
 
         exists = t_path.exists()
+        original = t_path.read_bytes() if exists else None
+        if pinned:
+            digest = hashlib.sha256(original).hexdigest() if exists else None
+            snapshot.append([t, str(t_path), digest, new_hash])
         if not exists:
             if t_strategy == "preserve_outside_append" and t_mode == "lite":
                 print(f"[SKIP] {t_name}: target not found ({t_path})")
                 continue
             existing_text = ""
         else:
-            existing_text = normalize_lf(read_utf8_text(t_path))
+            existing_text = normalize_lf(original.decode("utf-8-sig"))
 
         has_block = False
         m = BLOCK_RE.search(existing_text)
+        if pinned and (existing_text.count("<!-- AGENTMEMORY:CORE:BEGIN") != int(bool(m))
+                       or existing_text.count("<!-- AGENTMEMORY:CORE:END") != int(bool(m))):
+            print("[DRIFT] Ambiguous managed block")
+            drift_count += 1
+            continue
         if m:
             has_block = True
             recorded_target = m.group(2)
@@ -302,13 +353,16 @@ def main() -> int:
 
             if actual_hash != recorded_hash:
                 print(f"[DRIFT] {t_name} ({t_path}): recorded={recorded_hash}, actual={actual_hash}")
-                show_line_diff(rendered_body, current_inner)
+                if not pinned:
+                    show_line_diff(rendered_body, current_inner)
                 if not args.force:
-                    print(f"  -> Aborted write for {t_name}. Re-run with --force to overwrite local drift.")
+                    if not pinned:
+                        print(f"  -> Aborted write for {t_name}. Re-run with --force to overwrite local drift.")
                     drift_count += 1
                     continue
                 print("  -> --force specified; proceeding to overwrite drifted managed block.")
-            elif actual_hash == new_hash_short and recorded_target == t_render:
+            elif (actual_hash == new_hash_short and recorded_target == t_render
+                  and (not pinned or m.group(1) == f"core-profile.md@{src_sha}")):
                 if not args.quiet_unchanged:
                     print(
                         f"[UNCHANGED] {t_name} ({t_path}) | "
@@ -351,16 +405,10 @@ def main() -> int:
             f"target={t_render} mode={t_mode} bytes={rendered_bytes} sha256={new_hash_short}"
         )
 
-        if args.apply:
-            t_path.parent.mkdir(parents=True, exist_ok=True)
-            if exists and not has_block:
-                ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-                bak_path = Path(f"{t_path}.{ts}.bak")
-                shutil.copy2(t_path, bak_path)
-                print(f"  -> Backup created: {bak_path}")
-            t_path.write_bytes(final_text.encode("utf-8"))
-            print("  -> Written UTF-8 (no BOM) + LF.")
-        else:
+        writes.append((t_path, original, has_block, final_text))
+        if pinned:
+            snapshot.append(sha256_hex(final_text))
+        if not args.apply:
             if exists and not has_block:
                 print("  -> [dry-run] would create timestamped .bak backup before first-run injection")
             print(
@@ -371,8 +419,30 @@ def main() -> int:
         return 1
     if drift_count > 0:
         return 2
+    if pinned:
+        fingerprint = sha256_hex(json.dumps(snapshot, sort_keys=True))
+        if args.apply and args.expected_snapshot != fingerprint:
+            print("[ERROR] Snapshot mismatch", file=sys.stderr)
+            return 1
+        print(f"SNAPSHOT={fingerprint}")
+    if args.apply:
+        for t_path, original, has_block, final_text in writes:
+            if pinned and (t_path.read_bytes() if t_path.exists() else None) != original:
+                raise ValueError("Target changed during apply")
+            t_path.parent.mkdir(parents=True, exist_ok=True)
+            if original is not None and not has_block:
+                ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                bak_path = Path(f"{t_path}.{ts}.bak")
+                shutil.copy2(t_path, bak_path)
+                print(f"  -> Backup created: {bak_path}")
+            t_path.write_bytes(final_text.encode("utf-8"))
+            print("  -> Written UTF-8 (no BOM) + LF.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyError, TypeError) as exc:
+        print(f"[ERROR] Cannot synchronize core ({type(exc).__name__})", file=sys.stderr)
+        sys.exit(1)
