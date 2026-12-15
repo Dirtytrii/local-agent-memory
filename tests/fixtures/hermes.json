@@ -1,0 +1,11 @@
+[
+  {"id":"a","role":"system","text":"noise-system"},
+  {"id":"b","role":"tool","text":"noise-tool"},
+  {"id":"c","role":"user","text":"~~~python\nnoise-code\n~~~"},
+  {"id":"d","role":"user","text":"<!-- AGENTMEMORY:CORE:BEGIN -->noise-core<!-- AGENTMEMORY:CORE:END -->"},
+  {"id":"e","role":"user","text":"<SYSTEM_MESSAGE>noise-message</SYSTEM_MESSAGE>"},
+  {"id":"f","role":"user","time":"2026-11-26T12:00:00Z","text":"写社媒时先给一个具体场景，别讲空话。正式公告例外，直接说主题。"},
+  {"id":"g","role":"assistant","text":"noise-answer"},
+  {"id":"h","role":"bm_read","card":"content-media-tone","version":"v1"},
+  {"id":"i","role":"user","text":"noise-paraphrased-existing-rule"}
+]
