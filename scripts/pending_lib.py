@@ -198,6 +198,8 @@ def parse_yaml_subset(raw: str) -> tuple[dict[str, Any], list[str]]:
     lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     data: dict[str, Any] = {}
     errors: list[str] = []
+    first_line: dict[str, int] = {}
+    duplicates: set[str] = set()
     idx = 0
     total = len(lines)
 
@@ -220,6 +222,15 @@ def parse_yaml_subset(raw: str) -> tuple[dict[str, Any], list[str]]:
             continue
 
         key = m.group(1)
+        if key in first_line:
+            duplicates.add(key)
+            errors.append(f"Line {idx + 1}: duplicate key '{key}' (first at line {first_line[key]})")
+            idx += 1
+            # Skip any continuation without interpreting the duplicate value.
+            while idx < total and (not lines[idx].strip() or lines[idx][0].isspace()):
+                idx += 1
+            continue
+        first_line[key] = idx + 1
         val_raw = (m.group(2) or "").strip()
 
         if val_raw in ("|", "|-", "|+"):
@@ -304,6 +315,9 @@ def parse_yaml_subset(raw: str) -> tuple[dict[str, Any], list[str]]:
         data[key] = scalar
         idx += 1
 
+    if duplicates:
+        # Even consumers that only read id/decision must not act on this block.
+        data = {"id": data["id"]} if "id" in data and "id" not in duplicates else {}
     return data, errors
 
 
@@ -457,8 +471,8 @@ def remove_entry_from_pending_file(md_path: Path, target_id: str) -> bool:
         nonlocal removed
         if removed:
             return match.group(0)
-        data, _ = parse_yaml_subset(match.group(1))
-        if str(data.get("id", "")).strip() == target_id:
+        data, errors = parse_yaml_subset(match.group(1))
+        if not errors and str(data.get("id", "")).strip() == target_id:
             removed = True
             return ""
         return match.group(0)
