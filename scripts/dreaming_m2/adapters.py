@@ -283,6 +283,31 @@ def _iter_codex_files(locator: Path) -> list[Path]:
     return files
 
 
+def resolve_codex_rollout_path(raw_path: Path, root: Path) -> Path | None:
+    """Resolve a Codex rollout path with .jsonl -> .jsonl.zst/.jsonl.gz fallback inside root."""
+    try:
+        resolved_root = root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    candidates = [raw_path]
+    if raw_path.name.casefold().endswith(".jsonl"):
+        candidates.append(raw_path.with_name(raw_path.name + ".zst"))
+        candidates.append(raw_path.with_name(raw_path.name + ".gz"))
+    for cand in candidates:
+        if any(p.casefold() in {"restricted", "no_dream", "agentmemoryrestricted"} for p in cand.parts):
+            continue
+        try:
+            resolved = cand.resolve(strict=True)
+            resolved.relative_to(resolved_root)
+        except (ValueError, OSError, RuntimeError):
+            continue
+        if any(p.casefold() in {"restricted", "no_dream", "agentmemoryrestricted"} for p in resolved.parts):
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
+
 def _iter_antigravity_files(locator: Path) -> list[Path]:
     if locator.is_file():
         return [locator]
