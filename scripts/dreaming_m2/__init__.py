@@ -19,11 +19,16 @@ from .adapters import (
     load_source,
     preflight_source,
 )
+from .archive_store import ArchiveStore, fts_tokenize
+from .prefilter import CleanedAnchor, DenoiseReport, estimate_tokens, prefilter_session
 
 __all__ = [
     "AdmissionError",
+    "ArchiveStore",
     "CanonicalEvent",
     "CanonicalSession",
+    "CleanedAnchor",
+    "DenoiseReport",
     "FORBIDDEN_SEGMENTS",
     "PreflightItem",
     "SourceSpec",
@@ -33,7 +38,10 @@ __all__ = [
     "check_source_admission",
     "cloud_egress_allowed",
     "digest",
+    "estimate_tokens",
+    "fts_tokenize",
     "load_source",
+    "prefilter_session",
     "preflight_source",
     "resolve_scope",
 ]
