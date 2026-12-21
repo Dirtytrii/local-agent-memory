@@ -151,6 +151,7 @@ class ArchiveStore:
                     UNIQUE (source_id, session_id, event_id, text_sha256),
                     FOREIGN KEY (session_uid) REFERENCES sessions(session_uid) ON DELETE CASCADE
                 );
+                CREATE INDEX IF NOT EXISTS idx_events_source_event ON events(source_id, event_id);
                 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
                     search_text,
                     session_uid UNINDEXED,
@@ -295,10 +296,11 @@ class ArchiveStore:
                     con.execute(
                         """
                         INSERT INTO events_fts (
-                            search_text, session_uid, source_id, scope, client, role, occurred_at, event_row_id
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            rowid, search_text, session_uid, source_id, scope, client, role, occurred_at, event_row_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
+                            row_id,
                             fts_tokenize(ev.text),
                             session_uid,
                             spec.source_id,
@@ -483,11 +485,12 @@ class ArchiveStore:
             con.executemany(
                 """
                 INSERT INTO events_fts (
-                    search_text, session_uid, source_id, scope, client, role, occurred_at, event_row_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    rowid, search_text, session_uid, source_id, scope, client, role, occurred_at, event_row_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
+                        int(r["id"]),
                         fts_tokenize(r["text"]),
                         r["session_uid"],
                         r["source_id"],
