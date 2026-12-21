@@ -675,14 +675,36 @@ def _load_hermes(spec: SourceSpec, path: Path, scope: str) -> list[CanonicalSess
         def m_col(name: str, default: str) -> str:
             return name if name in m_cols else f"{default} AS {name}"
 
-        s_rows = list(
-            con.execute(
-                f"SELECT {', '.join([s_col('id', \"''\"), s_col('source', \"''\"), s_col('created_source', \"''\"), s_col('profile_name', \"''\"), s_col('cwd', \"''\"), s_col('title', \"''\"), s_col('parent_session_id', \"''\"), s_col('started_at', \"''\"), s_col('last_activity_at', \"''\"), s_col('archived', '0')])} FROM sessions"
-            )
+        s_select = ", ".join(
+            [
+                s_col("id", "''"),
+                s_col("source", "''"),
+                s_col("created_source", "''"),
+                s_col("profile_name", "''"),
+                s_col("cwd", "''"),
+                s_col("title", "''"),
+                s_col("parent_session_id", "''"),
+                s_col("started_at", "''"),
+                s_col("last_activity_at", "''"),
+                s_col("archived", "0"),
+            ]
         )
+        s_rows = list(con.execute(f"SELECT {s_select} FROM sessions"))
         order_expr = "COALESCE(display_order, id)" if "display_order" in m_cols else "id"
+        m_select = ", ".join(
+            [
+                m_col("id", "0"),
+                m_col("session_id", "''"),
+                m_col("role", "''"),
+                m_col("content", "''"),
+                m_col("tool_name", "''"),
+                m_col("tool_calls", "''"),
+                m_col("timestamp", "''"),
+                m_col("compacted", "0"),
+            ]
+        )
         m_query = (
-            f"SELECT {', '.join([m_col('id', '0'), m_col('session_id', \"''\"), m_col('role', \"''\"), m_col('content', \"''\"), m_col('tool_name', \"''\"), m_col('tool_calls', \"''\"), m_col('timestamp', \"''\"), m_col('compacted', '0')])} "
+            f"SELECT {m_select} "
             f"FROM messages WHERE session_id = ? ORDER BY {order_expr} ASC, id ASC"
         )
         sessions: list[CanonicalSession] = []
