@@ -42,6 +42,7 @@ from .extractors import (
     verify_proposals,
 )
 from .http_api import DreamingApiServer, TOKEN_HEADER
+from .mcp_proxy import ScopedMcpServer, TOOL_DEFINITIONS
 from .prefilter import CleanedAnchor, DenoiseReport, estimate_tokens, prefilter_session
 from .queue_view import (
     build_profile_view,
@@ -52,6 +53,17 @@ from .queue_view import (
     preview_carry_behavior,
 )
 from .scheduler import DreamingStateStore, VALID_REVIEW_STATES, build_backfill_slices
+from .scope_filter import (
+    READ_ONLY_TOOLS,
+    ScopeDeniedError,
+    ScopeRegistry,
+    ScopedVaultRetriever,
+    WRITE_TOOLS,
+    allowed_files_for_scopes,
+    generate_mcp_client_config,
+    resolve_request_scopes,
+    validate_scope_token,
+)
 
 __all__ = [
     "ALLOWED_KINDS",
@@ -78,12 +90,20 @@ __all__ = [
     "ModelPricing",
     "OllamaExtractor",
     "PreflightItem",
+    "READ_ONLY_TOOLS",
+    "ScopeDeniedError",
+    "ScopeRegistry",
+    "ScopedMcpServer",
+    "ScopedVaultRetriever",
     "SourceSpec",
     "TOKEN_HEADER",
+    "TOOL_DEFINITIONS",
     "UnsupportedCompressionError",
     "VALID_CLIENTS",
     "VALID_REVIEW_STATES",
     "VALID_SENSITIVITIES",
+    "WRITE_TOOLS",
+    "allowed_files_for_scopes",
     "build_backfill_slices",
     "build_profile_view",
     "build_unified_queue",
@@ -98,6 +118,7 @@ __all__ = [
     "estimate_tokens",
     "fts_tokenize",
     "generate_handoff_pack",
+    "generate_mcp_client_config",
     "generate_opening_capsule",
     "load_source",
     "normalize_for_fingerprint",
@@ -105,6 +126,8 @@ __all__ = [
     "preflight_source",
     "preview_carry_behavior",
     "resolve_codex_rollout_path",
+    "resolve_request_scopes",
     "resolve_scope",
+    "validate_scope_token",
     "verify_proposals",
 ]

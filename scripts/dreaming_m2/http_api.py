@@ -23,6 +23,7 @@ from .queue_view import (
     generate_opening_capsule,
 )
 from .scheduler import DreamingStateStore
+from .scope_filter import ScopeDeniedError, ScopeRegistry, generate_mcp_client_config
 
 TOKEN_HEADER = "X-Dreaming-Session-Token"
 ALLOWED_LOOPBACK_BIND = "127.0.0.1"
@@ -39,6 +40,8 @@ class DreamingApiServer:
         archive_store: ArchiveStore | None = None,
         budget_ledger: BudgetLedger | None = None,
         apply_engine: BatchApplyEngine | None = None,
+        scope_registry: ScopeRegistry | None = None,
+        mcp_base_url: str = "http://127.0.0.1:8765/mcp",
         host: str = "127.0.0.1",
         port: int = 0,
         session_token: str | None = None,
@@ -50,6 +53,8 @@ class DreamingApiServer:
         self.archive_store = archive_store
         self.budget_ledger = budget_ledger
         self.apply_engine = apply_engine or BatchApplyEngine(self.vault_root, self.state_store)
+        self.scope_registry = scope_registry
+        self.mcp_base_url = mcp_base_url
         self.host = host
         self.session_token = session_token or secrets.token_urlsafe(32)
         self._thread: threading.Thread | None = None
@@ -165,7 +170,22 @@ class DreamingApiServer:
                         day = qs.get("day_key", [""])[0] or api.budget_ledger.day_key_for()
                         self._send_json(HTTPStatus.OK, api.budget_ledger.summary(day))
                         return
+                    if parsed.path == "/api/mcp/config":
+                        if api.scope_registry is None:
+                            self._send_json(HTTPStatus.OK, {"configured": False})
+                            return
+                        cfg = generate_mcp_client_config(
+                            api.scope_registry,
+                            base_url=api.mcp_base_url,
+                            client=qs.get("client", ["codex"])[0],
+                            profile=qs.get("profile", [""])[0],
+                            scope=qs.get("scope", [""])[0],
+                        )
+                        self._send_json(HTTPStatus.OK, cfg)
+                        return
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                except ScopeDeniedError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": exc.code})
                 except (ValueError, KeyError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
