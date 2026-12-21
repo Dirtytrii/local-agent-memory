@@ -522,6 +522,32 @@ class HttpApiTests(unittest.TestCase):
             self.assertIn("body_exceeds_3072_bytes", big["cards"][0]["error"])
             self.assertEqual(card_a.read_bytes(), orig_bytes)
 
+            # Server-side staging persistence: auth required, persists, clears on state change, re-approve resets pending.
+            st_noauth, _ = req_raw("POST", "/api/queue/staging", {"candidate_id": "pv-1", "decision": "approve"})
+            self.assertEqual(st_noauth, 403)
+            st_app_s, app_s_raw = req_raw(
+                "POST",
+                "/api/queue/staging",
+                {"candidate_id": "pv-1", "decision": "approve", "rule": "- Refined rule.", "note": "put in resume"},
+                auth,
+            )
+            self.assertEqual(st_app_s, 200)
+            self.assertEqual(json.loads(app_s_raw)["count"], 1)
+            _, get_s_raw = req_raw("GET", "/api/queue/staging")
+            staged_item = json.loads(get_s_raw)["items"]["pv-1"]
+            self.assertEqual(staged_item["rule"], "- Refined rule.")
+            self.assertEqual(staged_item["note"], "put in resume")
+
+            st_snz, _ = req_raw("POST", "/api/queue/state", {"candidate_id": "pv-1", "state": "snoozed"}, auth)
+            self.assertEqual(st_snz, 200)
+            _, get_s2_raw = req_raw("GET", "/api/queue/staging")
+            self.assertEqual(json.loads(get_s2_raw)["count"], 0)
+
+            req_raw("POST", "/api/queue/staging", {"candidate_id": "pv-1", "decision": "approve", "rule": "- Again."}, auth)
+            _, q_after_raw = req_raw("GET", "/api/queue")
+            pv_after = next(it for it in json.loads(q_after_raw)["items"] if it["candidate_id"] == "pv-1")
+            self.assertEqual(pv_after["review_state"], "pending")
+
 
 if __name__ == "__main__":
     unittest.main()

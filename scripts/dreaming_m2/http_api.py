@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hmac
 import json
 import mimetypes
+import os
 import secrets
+import tempfile
 import threading
 import urllib.parse
 from http import HTTPStatus
@@ -61,6 +64,8 @@ class DreamingApiServer:
         self.host = host
         self.session_token = session_token or secrets.token_urlsafe(32)
         self.static_dir = Path(static_dir).resolve() if static_dir is not None else None
+        self.staging_path = self.state_store.db_path.with_name("staged_decisions.json")
+        self._staging_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self.httpd = ThreadingHTTPServer((self.host, int(port)), self._make_handler())
         self.port = int(self.httpd.server_address[1])
@@ -74,6 +79,80 @@ class DreamingApiServer:
 
     def _allowed_origins(self) -> set[str]:
         return {f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"}
+
+    def _load_staging_unlocked(self) -> dict[str, dict[str, Any]]:
+        if not self.staging_path.exists():
+            return {}
+        try:
+            raw = json.loads(self.staging_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        items = raw.get("items")
+        if not isinstance(items, dict):
+            return {}
+        return {str(k): dict(v) for k, v in items.items() if isinstance(v, dict)}
+
+    def _save_staging_unlocked(self, items: dict[str, dict[str, Any]]) -> None:
+        self.staging_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"items": items}, ensure_ascii=False, indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(prefix=".staged_", suffix=".tmp", dir=str(self.staging_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, self.staging_path)
+        except BaseException:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+    def list_staged_decisions(self) -> dict[str, Any]:
+        with self._staging_lock:
+            items = self._load_staging_unlocked()
+        return {"count": len(items), "items": items}
+
+    def clear_staged_decision(self, candidate_id: str) -> None:
+        cid = candidate_id.strip()
+        if not cid:
+            return
+        with self._staging_lock:
+            items = self._load_staging_unlocked()
+            if cid in items:
+                items.pop(cid, None)
+                self._save_staging_unlocked(items)
+
+    def update_staged_decision(
+        self,
+        candidate_id: str,
+        decision: str,
+        *,
+        rule: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        cid = candidate_id.strip()
+        if not cid:
+            raise ValueError("missing_candidate_id")
+        if decision not in {"approve", "clear"}:
+            raise ValueError("invalid_staging_decision")
+        with self._staging_lock:
+            items = self._load_staging_unlocked()
+            if decision == "clear":
+                items.pop(cid, None)
+            else:
+                items[cid] = {
+                    "candidate_id": cid,
+                    "decision": "approve",
+                    "rule": rule,
+                    "note": note,
+                    "updated_at": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+                }
+            self._save_staging_unlocked(items)
+        if decision == "approve":
+            rows = [r for r in self.state_store.list_candidates(include_superseded=True) if str(r["candidate_id"]) == cid]
+            if rows and rows[0]["review_state"] in {"snoozed", "rejected"}:
+                self.state_store.set_review_state(cid, "pending")
+        return {"count": len(items), "items": items}
 
     def _make_handler(self):
         api = self
@@ -195,6 +274,9 @@ class DreamingApiServer:
                         )
                         self._send_json(HTTPStatus.OK, {"count": len(rows), "items": rows})
                         return
+                    if parsed.path == "/api/queue/staging":
+                        self._send_json(HTTPStatus.OK, api.list_staged_decisions())
+                        return
                     if parsed.path == "/api/profile":
                         self._send_json(HTTPStatus.OK, build_profile_view(api.vault_root, api.state_store))
                         return
@@ -253,7 +335,18 @@ class DreamingApiServer:
                 try:
                     body = self._read_json()
                     if parsed.path == "/api/queue/state":
-                        res = api.state_store.set_review_state(str(body["candidate_id"]), str(body["state"]))
+                        cid = str(body["candidate_id"])
+                        res = api.state_store.set_review_state(cid, str(body["state"]))
+                        api.clear_staged_decision(cid)
+                        self._send_json(HTTPStatus.OK, res)
+                        return
+                    if parsed.path == "/api/queue/staging":
+                        res = api.update_staged_decision(
+                            str(body["candidate_id"]),
+                            str(body["decision"]),
+                            rule=str(body.get("rule", "")),
+                            note=str(body.get("note", "")),
+                        )
                         self._send_json(HTTPStatus.OK, res)
                         return
                     if parsed.path == "/api/queue/preview":
