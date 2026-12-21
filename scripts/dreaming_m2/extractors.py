@@ -319,10 +319,14 @@ class CloudExtractor(BaseExtractor):
         )
 
 
-def _has_correction_signal(item: dict[str, Any], quote: str) -> bool:
+def _has_correction_signal(item: dict[str, Any], quote: str, *, matches_capsule: bool) -> bool:
     if item.get("is_correction") is True or item.get("new_exception") is True:
         return True
-    return bool(NEGATION_OR_CORRECTION_RE.search(quote))
+    # Verbatim capsule or post-read repeats often contain words like "不要"/"don't"
+    # from the original rule itself; never let that waive echo suppression.
+    if matches_capsule:
+        return False
+    return False
 
 
 def verify_proposals(
@@ -398,7 +402,7 @@ def verify_proposals(
         raw_fp = compute_text_fingerprint(event.text)
         quote_fp = compute_text_fingerprint(quote)
         matches_capsule = (raw_fp in fp_set) or (quote_fp in fp_set)
-        is_corr = _has_correction_signal(raw_item, quote)
+        is_corr = _has_correction_signal(raw_item, quote, matches_capsule=matches_capsule)
 
         echo_reason = ""
         if has_prior_read and not is_corr:
