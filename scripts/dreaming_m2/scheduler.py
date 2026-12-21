@@ -155,6 +155,40 @@ class DreamingStateStore:
                     card_versions TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS batch_runs (
+                    batch_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    items_json TEXT NOT NULL,
+                    commits_json TEXT NOT NULL,
+                    reindex_calls INTEGER NOT NULL DEFAULT 0,
+                    error_reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS applied_lineage (
+                    lineage_id TEXT PRIMARY KEY,
+                    candidate_id TEXT NOT NULL,
+                    batch_id TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    rel_path TEXT NOT NULL,
+                    commit_sha TEXT NOT NULL,
+                    base_sha256 TEXT NOT NULL,
+                    result_sha256 TEXT NOT NULL,
+                    base_bytes_b64 TEXT NOT NULL,
+                    excerpt TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'applied',
+                    applied_at TEXT NOT NULL,
+                    reverted_commit TEXT NOT NULL DEFAULT '',
+                    reverted_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS capsule_exports (
+                    export_id TEXT PRIMARY KEY,
+                    platform TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    card_versions_json TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    exported_at TEXT NOT NULL
+                );
                 """
             )
             con.commit()
@@ -192,6 +226,194 @@ class DreamingStateStore:
         con = self._connect()
         try:
             return [str(r[0]) for r in con.execute("SELECT fingerprint FROM capsule_fingerprints").fetchall()]
+        finally:
+            con.close()
+
+    def record_batch_run(
+        self,
+        batch_id: str,
+        *,
+        status: str,
+        items: Sequence[dict[str, Any]] | None = None,
+        commits: Sequence[dict[str, Any]] | None = None,
+        reindex_calls: int = 0,
+        error_reason: str = "",
+    ) -> dict[str, Any]:
+        now = _utc_now_iso()
+        con = self._connect()
+        try:
+            existing = con.execute("SELECT * FROM batch_runs WHERE batch_id = ?", (batch_id,)).fetchone()
+            items_json = json.dumps(list(items), ensure_ascii=False) if items is not None else (
+                existing["items_json"] if existing else "[]"
+            )
+            commits_json = json.dumps(list(commits), ensure_ascii=False) if commits is not None else (
+                existing["commits_json"] if existing else "[]"
+            )
+            created_at = existing["created_at"] if existing else now
+            con.execute(
+                """
+                INSERT INTO batch_runs (batch_id, status, items_json, commits_json, reindex_calls, error_reason, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(batch_id) DO UPDATE SET
+                    status = excluded.status,
+                    items_json = excluded.items_json,
+                    commits_json = excluded.commits_json,
+                    reindex_calls = excluded.reindex_calls,
+                    error_reason = excluded.error_reason,
+                    updated_at = excluded.updated_at
+                """,
+                (batch_id, status, items_json, commits_json, int(reindex_calls), error_reason, created_at, now),
+            )
+            con.commit()
+        finally:
+            con.close()
+        return self.get_batch_run(batch_id) or {}
+
+    def get_batch_run(self, batch_id: str) -> dict[str, Any] | None:
+        con = self._connect()
+        try:
+            row = con.execute("SELECT * FROM batch_runs WHERE batch_id = ?", (batch_id,)).fetchone()
+            if row is None:
+                return None
+            d = dict(row)
+            d["items"] = json.loads(d.pop("items_json"))
+            d["commits"] = json.loads(d.pop("commits_json"))
+            return d
+        finally:
+            con.close()
+
+    def record_lineage(
+        self,
+        *,
+        lineage_id: str,
+        candidate_id: str,
+        batch_id: str,
+        target: str,
+        rel_path: str,
+        commit_sha: str,
+        base_sha256: str,
+        result_sha256: str,
+        base_bytes_b64: str,
+        excerpt: str,
+    ) -> dict[str, Any]:
+        now = _utc_now_iso()
+        con = self._connect()
+        try:
+            con.execute(
+                """
+                INSERT OR REPLACE INTO applied_lineage (
+                    lineage_id, candidate_id, batch_id, target, rel_path, commit_sha,
+                    base_sha256, result_sha256, base_bytes_b64, excerpt, status, applied_at,
+                    reverted_commit, reverted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'applied', ?, '', '')
+                """,
+                (
+                    lineage_id,
+                    candidate_id,
+                    batch_id,
+                    target,
+                    rel_path,
+                    commit_sha,
+                    base_sha256,
+                    result_sha256,
+                    base_bytes_b64,
+                    excerpt,
+                    now,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+        return self.get_lineage_by_candidate(candidate_id) or {}
+
+    def get_lineage_by_candidate(self, candidate_id: str, *, include_reverted: bool = False) -> dict[str, Any] | None:
+        con = self._connect()
+        try:
+            if include_reverted:
+                row = con.execute(
+                    "SELECT * FROM applied_lineage WHERE candidate_id = ? ORDER BY applied_at DESC LIMIT 1",
+                    (candidate_id,),
+                ).fetchone()
+            else:
+                row = con.execute(
+                    "SELECT * FROM applied_lineage WHERE candidate_id = ? AND status = 'applied' ORDER BY applied_at DESC LIMIT 1",
+                    (candidate_id,),
+                ).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            con.close()
+
+    def list_lineage(self, *, target: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        con = self._connect()
+        try:
+            if target:
+                rows = con.execute(
+                    "SELECT lineage_id, candidate_id, batch_id, target, rel_path, commit_sha, base_sha256, result_sha256, excerpt, status, applied_at, reverted_commit, reverted_at FROM applied_lineage WHERE target = ? ORDER BY applied_at DESC LIMIT ?",
+                    (target, int(limit)),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT lineage_id, candidate_id, batch_id, target, rel_path, commit_sha, base_sha256, result_sha256, excerpt, status, applied_at, reverted_commit, reverted_at FROM applied_lineage ORDER BY applied_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            con.close()
+
+    def mark_lineage_reverted(self, lineage_id: str, reverted_commit: str) -> None:
+        con = self._connect()
+        try:
+            con.execute(
+                "UPDATE applied_lineage SET status = 'reverted', reverted_commit = ?, reverted_at = ? WHERE lineage_id = ?",
+                (reverted_commit, _utc_now_iso(), lineage_id),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+    def record_capsule_export(
+        self,
+        *,
+        platform: str,
+        scope: str,
+        card_versions: dict[str, str],
+        fingerprint: str,
+    ) -> dict[str, Any]:
+        now = _utc_now_iso()
+        export_id = f"cap-{digest([platform, scope, fingerprint, now])[:12]}"
+        con = self._connect()
+        try:
+            con.execute(
+                """
+                INSERT INTO capsule_exports (export_id, platform, scope, card_versions_json, fingerprint, exported_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (export_id, platform, scope, json.dumps(card_versions, ensure_ascii=False, sort_keys=True), fingerprint, now),
+            )
+            con.commit()
+        finally:
+            con.close()
+        return {
+            "export_id": export_id,
+            "platform": platform,
+            "scope": scope,
+            "card_versions": card_versions,
+            "fingerprint": fingerprint,
+            "exported_at": now,
+        }
+
+    def get_latest_capsule_export(self, *, platform: str, scope: str) -> dict[str, Any] | None:
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT * FROM capsule_exports WHERE platform = ? AND scope = ? ORDER BY exported_at DESC LIMIT 1",
+                (platform, scope),
+            ).fetchone()
+            if row is None:
+                return None
+            d = dict(row)
+            d["card_versions"] = json.loads(d.pop("card_versions_json"))
+            return d
         finally:
             con.close()
 
