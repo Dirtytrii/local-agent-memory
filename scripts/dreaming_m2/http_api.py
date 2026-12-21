@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import mimetypes
 import secrets
 import threading
 import urllib.parse
@@ -27,6 +28,7 @@ from .scope_filter import ScopeDeniedError, ScopeRegistry, generate_mcp_client_c
 
 TOKEN_HEADER = "X-Dreaming-Session-Token"
 ALLOWED_LOOPBACK_BIND = "127.0.0.1"
+TOKEN_PLACEHOLDER = "__DREAMING_SESSION_TOKEN__"
 
 
 class DreamingApiServer:
@@ -45,6 +47,7 @@ class DreamingApiServer:
         host: str = "127.0.0.1",
         port: int = 0,
         session_token: str | None = None,
+        static_dir: Path | None = None,
     ) -> None:
         if host != ALLOWED_LOOPBACK_BIND:
             raise ValueError("non_loopback_bind_blocked")
@@ -57,6 +60,7 @@ class DreamingApiServer:
         self.mcp_base_url = mcp_base_url
         self.host = host
         self.session_token = session_token or secrets.token_urlsafe(32)
+        self.static_dir = Path(static_dir).resolve() if static_dir is not None else None
         self._thread: threading.Thread | None = None
         self.httpd = ThreadingHTTPServer((self.host, int(port)), self._make_handler())
         self.port = int(self.httpd.server_address[1])
@@ -118,9 +122,62 @@ class DreamingApiServer:
                     raise ValueError("json_object_required")
                 return data
 
+            def _serve_static(self, req_path: str) -> None:
+                if api.static_dir is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                    return
+                decoded = urllib.parse.unquote(req_path or "/")
+                if "\x00" in decoded or "\\" in decoded:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "invalid_static_path"})
+                    return
+                rel_raw = "index.html" if decoded in {"", "/"} else decoded.lstrip("/")
+                parts = rel_raw.split("/")
+                if any(part in {"..", ""} for part in parts):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "invalid_static_path"})
+                    return
+                root = api.static_dir.resolve()
+                target = (root / Path(*parts)).resolve()
+                try:
+                    rel_checked = target.relative_to(root)
+                except ValueError:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "invalid_static_path"})
+                    return
+                if not target.exists() or not target.is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                    return
+
+                ext = target.suffix.lower()
+                if ext in {".html", ".htm"}:
+                    ctype = "text/html; charset=utf-8"
+                elif ext == ".css":
+                    ctype = "text/css; charset=utf-8"
+                elif ext in {".js", ".mjs"}:
+                    ctype = "application/javascript; charset=utf-8"
+                elif ext == ".json":
+                    ctype = "application/json; charset=utf-8"
+                else:
+                    ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+
+                if rel_checked == Path("index.html"):
+                    html = target.read_text(encoding="utf-8").replace(TOKEN_PLACEHOLDER, api.session_token)
+                    body = html.encode("utf-8")
+                else:
+                    body = target.read_bytes()
+
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_GET(self) -> None:  # noqa: N802
                 parsed = urllib.parse.urlparse(self.path)
                 if not self._check_security(parsed, mutating=False):
+                    return
+                if api.static_dir is not None and not parsed.path.startswith("/api/"):
+                    self._serve_static(parsed.path)
                     return
                 qs = urllib.parse.parse_qs(parsed.query)
                 try:
@@ -197,6 +254,12 @@ class DreamingApiServer:
                     body = self._read_json()
                     if parsed.path == "/api/queue/state":
                         res = api.state_store.set_review_state(str(body["candidate_id"]), str(body["state"]))
+                        self._send_json(HTTPStatus.OK, res)
+                        return
+                    if parsed.path == "/api/queue/preview":
+                        raw_items = body.get("items") or []
+                        items = [BatchApplyItem(**it) for it in raw_items]
+                        res = api.apply_engine.preview_batch(items)
                         self._send_json(HTTPStatus.OK, res)
                         return
                     if parsed.path == "/api/queue/apply":

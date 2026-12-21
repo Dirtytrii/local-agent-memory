@@ -55,6 +55,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         apply_engine=engine,
         host=args.host,
         port=args.port,
+        static_dir=Path(args.static_dir) if args.static_dir else None,
     )
     print(f"Dreaming API listening on {server.base_url} (loopback only)")
     print(f"Header {TOKEN_HEADER}: {server.session_token}")
@@ -125,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--port", type=int, default=8789)
     p_srv.add_argument("--daily-token-limit", type=int, default=200000)
     p_srv.add_argument("--daily-cost-limit", type=float, default=5.0)
+    p_srv.add_argument("--static-dir", default="")
     p_srv.set_defaults(func=cmd_serve)
 
     p_q = sub.add_parser("queue", help="Inspect unified daytime + nightly queue.")

@@ -401,6 +401,127 @@ class HttpApiTests(unittest.TestCase):
             self.assertEqual(rev_res["status"], "reverted")
             self.assertNotIn("- API rule.", card_a.read_text(encoding="utf-8"))
 
+    def test_preview_metadata_and_static_dir_hosting(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            vault, card_a, _ = _setup_vault(tmp)
+            state = DreamingStateStore(tmp / "state.db")
+            engine = BatchApplyEngine(vault, state, today="2026-12-21", reindex_fn=lambda: True)
+            static_dir = tmp / "ui"
+            static_dir.mkdir()
+            (static_dir / "index.html").write_text(
+                '<meta name="dreaming-session-token" content="__DREAMING_SESSION_TOKEN__">\n<h1>Review</h1>\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            (tmp / "secret.txt").write_text("TOP_SECRET", encoding="utf-8", newline="\n")
+            _seed_candidate(state, "pv-1", "domain:engineering", "engineering-ui-taste", "Preview rule", ["sa", "ep1"])
+
+            server = DreamingApiServer(
+                vault_root=vault,
+                state_store=state,
+                apply_engine=engine,
+                host="127.0.0.1",
+                port=0,
+                static_dir=static_dir,
+            )
+            server.start_in_thread()
+            self.addCleanup(server.shutdown)
+
+            def req_raw(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, str]:
+                data = json.dumps(body).encode("utf-8") if body is not None else None
+                hdrs = {"Content-Type": "application/json"} if body is not None else {}
+                if headers:
+                    hdrs.update(headers)
+                r = urllib.request.Request(server.base_url + path, data=data, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(r, timeout=5) as resp:
+                        return resp.status, resp.read().decode("utf-8")
+                except urllib.error.HTTPError as err:
+                    return err.code, err.read().decode("utf-8")
+
+            # Static HTML injects session token; path traversal is rejected.
+            st_idx, html = req_raw("GET", "/")
+            self.assertEqual(st_idx, 200)
+            self.assertIn(server.session_token, html)
+            self.assertNotIn("__DREAMING_SESSION_TOKEN__", html)
+            st_trav, _ = req_raw("GET", "/../secret.txt")
+            self.assertIn(st_trav, {403, 404})
+            st_enc, _ = req_raw("GET", "/%2e%2e/secret.txt")
+            self.assertIn(st_enc, {403, 404})
+
+            # /api/profile returns sections & body_bytes; /api/queue returns occurred_at & slice_index.
+            _, prof_raw = req_raw("GET", "/api/profile")
+            prof = json.loads(prof_raw)
+            eng_card = next(c for c in prof["scopes"]["domain:engineering"] if c["permalink"] == "engineering-ui-taste")
+            self.assertIn("## Rules", eng_card["sections"])
+            self.assertGreater(eng_card["body_bytes"], 0)
+
+            _, q_raw = req_raw("GET", "/api/queue")
+            q_item = next(it for it in json.loads(q_raw)["items"] if it["candidate_id"] == "pv-1")
+            self.assertEqual(q_item["occurred_at"], "2026-12-20T00:00:00+00:00")
+            self.assertEqual(q_item["slice_index"], 0)
+
+            # POST /api/queue/preview computes diff without modifying disk.
+            auth = {TOKEN_HEADER: server.session_token}
+            orig_bytes = card_a.read_bytes()
+            st_pv, pv_raw = req_raw(
+                "POST",
+                "/api/queue/preview",
+                {
+                    "items": [
+                        {
+                            "candidate_id": "pv-1",
+                            "origin_kind": "nightly_dreaming",
+                            "target": "engineering-ui-taste",
+                            "section": "## Rules",
+                            "op": "append",
+                            "before": "",
+                            "after": "- Preview rule.",
+                            "scope": "domain:engineering",
+                            "evidence_sha256": digest(b"ep1"),
+                            "excerpt": "Preview rule",
+                        }
+                    ]
+                },
+                auth,
+            )
+            self.assertEqual(st_pv, 200)
+            pv = json.loads(pv_raw)
+            self.assertTrue(pv["ok"])
+            self.assertEqual(pv["budget_bytes"], 3072)
+            self.assertIn("+- Preview rule.", pv["cards"][0]["diff"])
+            self.assertGreater(pv["cards"][0]["after_bytes"], pv["cards"][0]["before_bytes"])
+            self.assertEqual(card_a.read_bytes(), orig_bytes)
+
+            # Oversized body (>3072B) reports ok=False cleanly without touching disk.
+            st_big, big_raw = req_raw(
+                "POST",
+                "/api/queue/preview",
+                {
+                    "items": [
+                        {
+                            "candidate_id": "pv-big",
+                            "origin_kind": "nightly_dreaming",
+                            "target": "engineering-ui-taste",
+                            "section": "## Rules",
+                            "op": "append",
+                            "before": "",
+                            "after": "- " + ("X" * 3200),
+                            "scope": "domain:engineering",
+                            "evidence_sha256": digest(b"ep-big"),
+                            "excerpt": "big",
+                        }
+                    ]
+                },
+                auth,
+            )
+            self.assertEqual(st_big, 200)
+            big = json.loads(big_raw)
+            self.assertFalse(big["ok"])
+            self.assertIn("body_exceeds_3072_bytes", big["cards"][0]["error"])
+            self.assertEqual(card_a.read_bytes(), orig_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

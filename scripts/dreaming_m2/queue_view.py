@@ -138,6 +138,8 @@ def build_unified_queue(
             "block_reason": "" if ctx_ok else "missing_raw_context",
             "pending_file": "",
             "pending_entry_id": "",
+            "occurred_at": c.get("occurred_at", ""),
+            "slice_index": int(c.get("slice_index", 0)),
         }
         dedupe = (
             c["scope"],
@@ -197,6 +199,8 @@ def build_unified_queue(
                 "block_reason": "",
                 "pending_file": pe.rel_file,
                 "pending_entry_id": pe.get_str("id"),
+                "occurred_at": "",
+                "slice_index": -1,
             }
         )
     return items
@@ -240,6 +244,8 @@ def _active_normal_cards(vault_root: Path, scope: str | None = None) -> list[dic
                 "verified_at": fm.get("verified_at", ""),
                 "sha256": digest(path.read_bytes()),
                 "body": body.strip(),
+                "body_bytes": len(body.encode("utf-8")),
+                "sections": [ln.strip() for ln in body.splitlines() if ln.strip().startswith("## ")],
                 "carry_preview": preview_carry_behavior(c_scope, fm.get("title", perm)),
             }
         )

@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import dataclasses
 import datetime as dt
+import difflib
 import importlib.util
 import subprocess
 import sys
@@ -149,6 +150,103 @@ class BatchApplyEngine:
             prefix = (existing.rstrip("\n") + "\n\n") if existing.strip() else ""
             done_file.write_bytes((prefix + block).encode("utf-8"))
             self.pending_lib.remove_entry_from_pending_file(p_path, item.pending_entry_id)
+
+    def preview_batch(self, items: Sequence[BatchApplyItem]) -> dict[str, Any]:
+        """Read-only dry-run computing per-card unified diffs and 3072B budget checks."""
+        budget_bytes = 3072
+        snapshots: dict[str, bytes] = {}
+        cards = self.mm.index_domain_cards(self.vault_root, snapshots)
+        git = self._git_cmd()
+
+        grouped: dict[str, list[BatchApplyItem]] = {}
+        for item in items:
+            grouped.setdefault(item.target, []).append(item)
+
+        out_cards: list[dict[str, Any]] = []
+        all_ok = True
+        for target, t_items in grouped.items():
+            item_ids = [it.candidate_id for it in t_items]
+            card_err = ""
+            rel_path = ""
+            before_bytes = 0
+            after_bytes = 0
+            diff_text = ""
+
+            for it in t_items:
+                if len(it.excerpt.encode("utf-8")) > 1024:
+                    card_err = f"excerpt_exceeds_1024_bytes:{it.candidate_id}"
+                    break
+                if it.op not in {"append", "replace"}:
+                    card_err = f"unsupported_op:{it.candidate_id}"
+                    break
+
+            if not card_err:
+                if target not in cards or target.startswith(("NEW:", "core/")) or target == "core-profile":
+                    card_err = f"missing_target:{t_items[0].candidate_id}"
+                else:
+                    path, fm, _, cur_body = cards[target]
+                    rel_path = path.relative_to(self.git_root).as_posix()
+                    original = snapshots[target]
+                    remaining = original.replace(b"\r\n", b"")
+                    if not self.mm.is_file_clean_in_git(self.git_root, rel_path) or subprocess.run(
+                        git + ["ls-files", "--error-unmatch", "--", rel_path], capture_output=True
+                    ).returncode != 0:
+                        card_err = f"uncommitted_target:{t_items[0].candidate_id}"
+                    elif b"\r" in remaining or (b"\r" in original and b"\n" in remaining):
+                        card_err = f"mixed_line_endings:{t_items[0].candidate_id}"
+                    else:
+                        newline = "\r\n" if b"\r" in original else "\n"
+                        before_bytes = len(cur_body.replace("\n", newline).encode("utf-8"))
+                        merged_body = cur_body
+                        for it in t_items:
+                            if (
+                                it.scope != "domain:" + path.parent.name
+                                or fm.get("domain") != path.parent.name
+                                or fm.get("kind") != "card"
+                                or fm.get("status") != "active"
+                                or fm.get("sensitivity") != "normal"
+                            ):
+                                card_err = f"invalid_scope_or_card:{it.candidate_id}"
+                                break
+                            if "\r" in it.after:
+                                card_err = f"mixed_line_endings:{it.candidate_id}"
+                                break
+                            nxt, err = self.mm.simulate_merge_body(
+                                merged_body, it.op, it.section, it.before, it.after
+                            )
+                            if err:
+                                card_err = f"merge_failed:{it.candidate_id}:{err}"
+                                break
+                            merged_body = nxt
+                        after_bytes = len(merged_body.replace("\n", newline).encode("utf-8"))
+                        diff_lines = difflib.unified_diff(
+                            cur_body.splitlines(),
+                            merged_body.splitlines(),
+                            fromfile=f"a/{rel_path}",
+                            tofile=f"b/{rel_path}",
+                            lineterm="",
+                        )
+                        diff_text = "\n".join(diff_lines)
+                        if not card_err and after_bytes > budget_bytes:
+                            card_err = f"body_exceeds_3072_bytes:{t_items[0].candidate_id}"
+
+            ok = not card_err
+            if not ok:
+                all_ok = False
+            out_cards.append(
+                {
+                    "target": target,
+                    "rel_path": rel_path,
+                    "ok": ok,
+                    "error": card_err,
+                    "before_bytes": before_bytes,
+                    "after_bytes": after_bytes,
+                    "item_ids": item_ids,
+                    "diff": diff_text,
+                }
+            )
+
+        return {"ok": all_ok, "budget_bytes": budget_bytes, "cards": out_cards}
 
     def apply_batch(
         self,
