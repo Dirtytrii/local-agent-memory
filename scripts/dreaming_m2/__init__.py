@@ -21,6 +21,7 @@ from .adapters import (
     resolve_codex_rollout_path,
 )
 from .archive_store import ArchiveStore, fts_tokenize
+from .batch_apply import BatchApplyEngine, BatchApplyItem
 from .budget import BudgetExceededError, BudgetLedger, BudgetPolicy, ModelPricing
 from .egress import (
     EgressViolationError,
@@ -40,7 +41,16 @@ from .extractors import (
     normalize_for_fingerprint,
     verify_proposals,
 )
+from .http_api import DreamingApiServer, TOKEN_HEADER
 from .prefilter import CleanedAnchor, DenoiseReport, estimate_tokens, prefilter_session
+from .queue_view import (
+    build_profile_view,
+    build_unified_queue,
+    capsule_version_diff,
+    generate_handoff_pack,
+    generate_opening_capsule,
+    preview_carry_behavior,
+)
 from .scheduler import DreamingStateStore, VALID_REVIEW_STATES, build_backfill_slices
 
 __all__ = [
@@ -48,6 +58,8 @@ __all__ = [
     "AdmissionError",
     "ArchiveStore",
     "BaseExtractor",
+    "BatchApplyEngine",
+    "BatchApplyItem",
     "BudgetExceededError",
     "BudgetLedger",
     "BudgetPolicy",
@@ -57,6 +69,7 @@ __all__ = [
     "CloudExtractor",
     "DenoiseReport",
     "DeterministicStubExtractor",
+    "DreamingApiServer",
     "DreamingStateStore",
     "EgressViolationError",
     "ExtractionRequest",
@@ -66,11 +79,15 @@ __all__ = [
     "OllamaExtractor",
     "PreflightItem",
     "SourceSpec",
+    "TOKEN_HEADER",
     "UnsupportedCompressionError",
     "VALID_CLIENTS",
     "VALID_REVIEW_STATES",
     "VALID_SENSITIVITIES",
     "build_backfill_slices",
+    "build_profile_view",
+    "build_unified_queue",
+    "capsule_version_diff",
     "check_egress_text",
     "check_export_egress",
     "check_extraction_egress",
@@ -80,10 +97,13 @@ __all__ = [
     "digest",
     "estimate_tokens",
     "fts_tokenize",
+    "generate_handoff_pack",
+    "generate_opening_capsule",
     "load_source",
     "normalize_for_fingerprint",
     "prefilter_session",
     "preflight_source",
+    "preview_carry_behavior",
     "resolve_codex_rollout_path",
     "resolve_scope",
     "verify_proposals",
