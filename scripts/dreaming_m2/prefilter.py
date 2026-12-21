@@ -41,6 +41,41 @@ INJECTION_PAIRS: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = (
     ),
 )
 
+WHOLE_EVENT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^\s*# AGENTS\.md instructions for ", re.IGNORECASE),
+    re.compile(
+        r"^\s*The following is the Codex agent history whose request action you are assessing\b",
+        re.IGNORECASE,
+    ),
+)
+
+_HARNESS_TAG_NAMES: tuple[str, ...] = (
+    "INSTRUCTIONS",
+    "environment_context",
+    "collaboration_mode",
+    "skills_instructions",
+    "permissions instructions",
+    "app-context",
+    "turn_aborted",
+    "subagent_notification",
+    "recommended_skills",
+    "recommended_plugins",
+)
+
+# Line-anchored wrapper pairs so inline prose mentions never false-trigger or quarantine.
+HARNESS_WRAPPER_PAIRS: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = tuple(
+    (
+        name,
+        re.compile(rf"(?mi)^[ \t]*<{re.escape(name)}>"),
+        re.compile(rf"(?mi)</{re.escape(name)}>[ \t]*$"),
+    )
+    for name in _HARNESS_TAG_NAMES
+)
+
+DELIMITER_ONLY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?mi)^[ \t]*</?USER_REQUEST>[ \t]*\r?\n?"),
+)
+
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\n]*)$")
 
 
@@ -84,7 +119,7 @@ def _find_injection_ranges(text: str) -> tuple[list[tuple[int, int]], bool]:
     Returns (ranges, ok). ok=False signals an unclosed or reversed boundary.
     """
     raw_ranges: list[tuple[int, int]] = []
-    for _, open_re, close_re in INJECTION_PAIRS:
+    for _, open_re, close_re in INJECTION_PAIRS + HARNESS_WRAPPER_PAIRS:
         opens = list(open_re.finditer(text))
         closes = list(close_re.finditer(text))
         if not opens and not closes:
@@ -106,6 +141,25 @@ def _find_injection_ranges(text: str) -> tuple[list[tuple[int, int]], bool]:
         else:
             merged.append((start, end))
     return merged, True
+
+
+def _find_delimiter_ranges(text: str) -> list[tuple[int, int]]:
+    """Locate line-anchored wrapper delimiter tags whose inner user prose must be preserved."""
+    ranges: list[tuple[int, int]] = []
+    for pat in DELIMITER_ONLY_PATTERNS:
+        for match in pat.finditer(text):
+            ranges.append((match.start(), match.end()))
+    if not ranges:
+        return []
+    ranges.sort()
+    merged: list[tuple[int, int]] = [ranges[0]]
+    for start, end in ranges[1:]:
+        p_start, p_end = merged[-1]
+        if start <= p_end:
+            merged[-1] = (p_start, max(p_end, end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _find_large_fence_ranges(
@@ -214,19 +268,24 @@ def prefilter_session(
             continue
 
         text = event.text
+        if any(pat.match(text) for pat in WHOLE_EVENT_INJECTION_PATTERNS):
+            injections_stripped += 1
+            continue
         inj_ranges, ok_inj = _find_injection_ranges(text)
         if not ok_inj:
             quarantined += 1
             continue
-        fence_ranges, ok_fence = _find_large_fence_ranges(text, max_inline_fence_bytes, inj_ranges)
+        delim_ranges = _find_delimiter_ranges(text)
+        combined_inj_ranges = inj_ranges + delim_ranges
+        fence_ranges, ok_fence = _find_large_fence_ranges(text, max_inline_fence_bytes, combined_inj_ranges)
         if not ok_fence:
             quarantined += 1
             continue
 
-        injections_stripped += len(inj_ranges)
+        injections_stripped += len(combined_inj_ranges)
         code_blocks_stripped += len(fence_ranges)
 
-        keep_char_ranges = _subtract_ranges(len(text), inj_ranges + fence_ranges)
+        keep_char_ranges = _subtract_ranges(len(text), combined_inj_ranges + fence_ranges)
         byte_spans: list[tuple[int, int]] = []
         raw_bytes = text.encode("utf-8")
         parts: list[str] = []

@@ -11,7 +11,7 @@ M2-A 在不调用任何云端或本地模型、也不改动 M1 既有契约的�
    - `.jsonl.zst` 自动尝试 `compression.zstd` → `zstandard` → `zstd -dc`，不可用时在预检报告 `unsupported_compression` 缺口。
 3. **档案保真与模型输入去噪分离**（`scripts/dreaming_m2/prefilter.py` & `archive_store.py`）：
    - `archive.db`（置于 `AgentMemoryDreaming/`，独立于 `AgentMemory/` 与 Git）完整保留原文代码块、表格与公式，提供零扩展中文 Bigram SQLite FTS5 秒搜、`±2` 轮上下文窗口以及四类清理语义（清缓存/重建、断来源、删单次导入、彻底移除、降级 `private`）。
-   - `prefilter_session()` 仅针对允许来源的清洗结果统计 `reduction_ratio`，剥离非用户轮次、`<SYSTEM_MESSAGE>`、`AGENTMEMORY:CORE:BEGIN/END`、`<user_rules>`、`<ADDITIONAL_METADATA>` 与大代码块，未闭合边界整条隔离；存活片段均附带回指原文 UTF-8 字节的精确区间。
+   - `prefilter_session()` 仅针对允许来源的清洗结果统计 `reduction_ratio`，剥离非用户轮次、`<SYSTEM_MESSAGE>`、`AGENTMEMORY:CORE:BEGIN/END`、`<user_rules>`、`<ADDITIONAL_METADATA>`、Codex/Agent 注入包装（如 `# AGENTS.md instructions for ...`、审批/评审子代理上下文提示，以及按行锚定的 `<INSTRUCTIONS>`、`<environment_context>`、`<collaboration_mode>`、`<skills_instructions>`、`<permissions instructions>`、`<app-context>`、`<turn_aborted>`、`<subagent_notification>`、`<recommended_skills>`、`<recommended_plugins>` 块）、`<USER_REQUEST>` 外层分隔符与大代码块；行内提及上述标签名不会误删或误隔离，未闭合边界整条隔离；存活片段均附带回指原文 UTF-8 字节的精确区间。
 
 ## CLI 用法示例
 
