@@ -313,6 +313,36 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsafe_zip_member"):
             load_source(evil_spec)
 
+        # Sharded official exports (conversations-000.json + conversations-001.json).
+        conv2 = [
+            {
+                "id": "cg-2",
+                "title": "Second Shard",
+                "create_time": 1733000100,
+                "current_node": "m2",
+                "mapping": {
+                    "m1": {
+                        "id": "m1",
+                        "parent": None,
+                        "message": {"id": "sm1", "author": {"role": "user"}, "create_time": 1733000101, "content": {"parts": ["Shard two."]}},
+                    },
+                    "m2": {
+                        "id": "m2",
+                        "parent": "m1",
+                        "message": {"id": "sm2", "author": {"role": "assistant"}, "create_time": 1733000102, "content": {"parts": ["Got it."]}},
+                    },
+                },
+            }
+        ]
+        sharded_zip = self.root / "chatgpt_sharded.zip"
+        with zipfile.ZipFile(sharded_zip, "w") as zf:
+            zf.writestr("conversations-001.json", json.dumps(conv2))
+            zf.writestr("conversations-000.json", json.dumps(conv))
+        sharded_spec = SourceSpec("cg-shard", "chatgpt_export", sharded_zip, self.root, authorized=True)
+        self.assertEqual(preflight_source(sharded_spec).status, "readable")
+        sharded_sessions = load_source(sharded_spec)
+        self.assertEqual([s.session_id for s in sharded_sessions], ["cg-1", "cg-2"])
+
     def test_gemini_markdown_and_paste(self) -> None:
         gem = self.root / "gemini.json"
         gem.write_text(

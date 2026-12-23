@@ -4,7 +4,7 @@ Supported clients:
 - codex (state_5.sqlite metadata preflight; .jsonl / .jsonl.gz / .jsonl.zst transcripts)
 - hermes (state.db read-only SQLite; distinguishes interactive vs cron/automation)
 - antigravity (transcript.jsonl / brain directory)
-- chatgpt_export (official ZIP with zip-slip & size guards, or conversations.json)
+- chatgpt_export (official ZIP with zip-slip & size guards; conversations.json or sharded conversations-NNN.json)
 - gemini_export (Takeout JSON array / conversations / messages shapes)
 - markdown_export (heading/marker delimited transcripts preserving code/tables)
 - paste (lightweight active paste snippet or markdown dialogue)
@@ -35,6 +35,7 @@ from .admission import (
 )
 
 MAX_ZIP_ENTRY_BYTES = 200 * 1024 * 1024  # 200 MiB safety guard against zip bombs
+CHATGPT_CONV_NAME_RE = re.compile(r"^conversations(?:-\d+)?\.json$", re.IGNORECASE)
 AUTOMATION_MARKERS = ("cron", "scheduled", "automation")
 ROLE_HEADER_RE = re.compile(
     r"^(?:#{1,4}\s*|\*\*)(user|assistant|human|ai|model|system)(?:\s*\*\*|\s*:|:)?\s*(.*)$",
@@ -249,7 +250,7 @@ def _safe_zip_member(info: zipfile.ZipInfo) -> bool:
 def _read_chatgpt_conversations_json(path: Path) -> Any:
     if path.suffix.casefold() == ".zip":
         with zipfile.ZipFile(path, "r") as zf:
-            target: zipfile.ZipInfo | None = None
+            targets: list[zipfile.ZipInfo] = []
             for info in zf.infolist():
                 if not _safe_zip_member(info):
                     raise ValueError("unsafe_zip_member")
@@ -257,16 +258,22 @@ def _read_chatgpt_conversations_json(path: Path) -> Any:
                     continue
                 if info.file_size > MAX_ZIP_ENTRY_BYTES:
                     raise ValueError("zip_entry_too_large")
-                if PurePosixPath(info.filename).name.casefold() == "conversations.json":
-                    target = info
-                    break
-            if target is None:
+                if CHATGPT_CONV_NAME_RE.match(PurePosixPath(info.filename).name):
+                    targets.append(info)
+            if not targets:
                 raise ValueError("missing_conversations_json")
-            with zf.open(target, "r") as stream:
-                data = stream.read(MAX_ZIP_ENTRY_BYTES + 1)
-                if len(data) > MAX_ZIP_ENTRY_BYTES:
-                    raise ValueError("zip_entry_too_large")
-                return json.loads(data.decode("utf-8-sig"))
+            targets.sort(key=lambda info: info.filename.casefold())
+            combined: list[Any] = []
+            for target in targets:
+                with zf.open(target, "r") as stream:
+                    data = stream.read(MAX_ZIP_ENTRY_BYTES + 1)
+                    if len(data) > MAX_ZIP_ENTRY_BYTES:
+                        raise ValueError("zip_entry_too_large")
+                    part = json.loads(data.decode("utf-8-sig"))
+                    if not isinstance(part, list):
+                        raise ValueError("malformed_chatgpt_export")
+                    combined.extend(part)
+            return combined
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
@@ -498,7 +505,7 @@ def _preflight_file_export(spec: SourceSpec, path: Path, scope: str) -> Prefligh
                         return _blocked_preflight(spec, "malformed", scope)
                     if info.file_size > MAX_ZIP_ENTRY_BYTES:
                         return _blocked_preflight(spec, "malformed", scope)
-                    if not info.is_dir() and PurePosixPath(info.filename).name.casefold() == "conversations.json":
+                    if not info.is_dir() and CHATGPT_CONV_NAME_RE.match(PurePosixPath(info.filename).name):
                         has_conv = True
                 if not has_conv:
                     return _blocked_preflight(spec, "malformed", scope)
